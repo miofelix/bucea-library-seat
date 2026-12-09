@@ -1,9 +1,30 @@
 package cn.edu.bucea.library.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LibraryHtmlTest {
+    @Test fun proxyLoginAndAuthenticatedPagesAreRecognized() {
+        val login = LibraryHtml.parse("""<form action="/seat/auth/signIn"><input type="hidden" name="SYNCHRONIZER_TOKEN" value="token"></form>""")
+        assertTrue(LibraryHtml.isLoginPage(login))
+        assertEquals("token", LibraryHtml.hiddenFields(login)["SYNCHRONIZER_TOKEN"])
+        val home = LibraryHtml.parse("""<input id="sysUsername" value="123"><a href="/seat/logout">退出</a><div class="userInfor"><a href="/seat/user/password">姓名</a></div>""")
+        assertTrue(LibraryHtml.authenticated(home, "123"))
+        assertEquals("姓名", LibraryHtml.overview(home).displayName)
+        assertFalse(LibraryHtml.authenticated(login, "123"))
+    }
+
+    @Test fun schoolPathsSupportProxyAndLegacyWithoutAcceptingOtherOrigins() {
+        assertEquals("/selfRes", LibraryHtml.schoolPath("/seat/selfRes"))
+        assertEquals("/selfRes", LibraryHtml.schoolPath("/selfRes"))
+        assertEquals("/selfRes", LibraryHtml.schoolPath("selfRes"))
+        assertNull(LibraryHtml.schoolPath("https://example.com/seat/selfRes"))
+        assertNull(LibraryHtml.schoolPath("//example.com/seat/selfRes"))
+    }
+
     @Test fun occupancySummaryInsideNoticeSectionDoesNotBecomeAnAnnouncement() {
         val overview = LibraryHtml.overview(LibraryHtml.parse("""
             <div class="left notice">

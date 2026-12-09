@@ -67,6 +67,7 @@ data class PreparedReservation(
     val verificationRequired: Boolean,
     val accountId: String = "",
     val verificationAuthId: String? = null,
+    val actionPath: String = "/selfRes",
 )
 
 data class ReservationReceipt(

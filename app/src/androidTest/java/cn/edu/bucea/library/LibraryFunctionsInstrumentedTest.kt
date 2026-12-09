@@ -70,7 +70,7 @@ class LibraryFunctionsInstrumentedTest {
         val repository = LibraryFunctionsRepository(
             request = { _, endpoint ->
                 assertEquals("/self", endpoint)
-                """<input id="sysUsername" value="209999990001"><form id="reserveForm" action="/selfRes">
+                """<input id="sysUsername" value="209999990001"><form id="reserveForm" method="post" action="/selfRes">
                 <input type="hidden" name="SYNCHRONIZER_TOKEN" value="synthetic-fresh-token">
                 <input type="hidden" name="SYNCHRONIZER_URI" value="/self"></form>"""
             },
@@ -102,7 +102,7 @@ class LibraryFunctionsInstrumentedTest {
         val account = SavedAccount("fake", "209999990001", "fake", "测试")
         var posts = 0
         val repository = LibraryFunctionsRepository(
-            request = { _, _ -> """<form id="reserveForm" action="/selfRes"><input type="hidden" name="SYNCHRONIZER_TOKEN" value="test">
+            request = { _, _ -> """<form id="reserveForm" method="post" action="/selfRes"><input type="hidden" name="SYNCHRONIZER_TOKEN" value="test">
             <input name="authid" value="official-challenge-required"></form>""" },
             post = { _, _, _ -> posts++; "" },
         )
@@ -120,7 +120,7 @@ class LibraryFunctionsInstrumentedTest {
         val account = SavedAccount("fake", "209999990001", "fake", "测试")
         var submitted: Map<String, String>? = null
         val repository = LibraryFunctionsRepository(
-            request = { _, _ -> """<form id="reserveForm" action="/selfRes">
+            request = { _, _ -> """<form id="reserveForm" method="post" action="/selfRes">
                 <input type="hidden" name="SYNCHRONIZER_TOKEN" value="fresh-csrf-token">
                 <input type="hidden" name="SYNCHRONIZER_URI" value="/self">
                 <input type="hidden" name="authid" value="placeholder-needs-verification"></form>""" },
@@ -184,7 +184,7 @@ class LibraryFunctionsInstrumentedTest {
                 val status = if (restricted) "LOC_RESTRICT" else "RESERVE"
                 """<script>var userInfo='{"currentReservationStatus":"$status","softMode":false}';</script>"""
             } else {
-                assertEquals("/user/checkIn", endpoint)
+                assertEquals("/checkInFilter/myCheckIn", endpoint)
                 actions++
                 """{"status":"fail","message":"该功能仅在场馆内有效","data":{"status":"LOC_RESTRICT"}}"""
             }

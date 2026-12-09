@@ -3,6 +3,7 @@ package cn.edu.bucea.library.data
 import cn.edu.bucea.library.data.models.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
+import org.json.JSONArray
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.io.IOException
@@ -14,11 +15,20 @@ class NativeMapRepository(private val request: suspend (SavedAccount, String) ->
 
     suspend fun options(account: SavedAccount): NativeMapOptions {
         val document = authenticatedPage(account, "/map")
+        val currentDates = document.select(".date-item[data-date]").mapNotNull {
+            val value = it.attr("data-date")
+            if (value.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) LibraryOption(value, it.text().ifBlank { value }) else null
+        }
+        if (currentDates.isNotEmpty()) return NativeMapOptions(currentDates,
+            listOf(LibraryOption(CURRENT_BUILDING, "图书馆")), listOf(LibraryOption(CURRENT_FLOOR, "全部区域")))
+        if (document.selectFirst("#options_onDate") == null || document.selectFirst("#options_building") == null)
+            throw LoginFailure(FailureKind.PROTOCOL, "图书馆地图页面内容异常，无法读取日期和馆舍")
         fun options(name: String) = LibraryFunctionsRepository.parseOptionsFragment(document.selectFirst("#options_$name")?.html().orEmpty())
         return NativeMapOptions(options("onDate"), options("building"), options("floor"))
     }
 
     suspend fun floors(account: SavedAccount, building: String): List<LibraryOption> {
+        if (building == CURRENT_BUILDING) return listOf(LibraryOption(CURRENT_FLOOR, "全部区域"))
         val response = request(account, path("/mapBook/ajaxGetFloor", "id" to building))
         requireData(response)
         verificationUserId(response)?.let { throw VerificationRequired(it) }
@@ -27,6 +37,22 @@ class NativeMapRepository(private val request: suspend (SavedAccount, String) ->
 
     suspend fun rooms(account: SavedAccount, onDate: String, building: String, floor: String): NativeMapRooms {
         requireDate(onDate)
+        if (building == CURRENT_BUILDING && floor == CURRENT_FLOOR) {
+            val response = request(account, path("/mapBook/mapSummary", "date" to onDate))
+            requireData(response)
+            verificationUserId(response)?.let { return NativeMapRooms(emptyList(), true, "学校要求额外验证，请先完成验证", it) }
+            val data = try { JSONArray(response) } catch (_: Exception) {
+                throw LoginFailure(FailureKind.PROTOCOL, "图书馆区域列表无法读取，请刷新重试")
+            }
+            val rooms = (0 until data.length()).mapNotNull { index ->
+                val item = data.optJSONObject(index) ?: return@mapNotNull null
+                val id = item.optString("roomId")
+                val name = item.optString("roomName")
+                if (id.matches(Regex("[0-9]+")) && name.isNotBlank()) NativeMapRoom(id, name) else null
+            }.distinctBy { it.id }
+            if (rooms.size != data.length()) throw LoginFailure(FailureKind.PROTOCOL, "图书馆区域数据不完整，请刷新重试")
+            return NativeMapRooms(rooms, message = if (rooms.isEmpty()) "该日期暂无可读取区域" else "")
+        }
         return parseRooms(request(account, path("/mapBook/ajaxGetRooms", "building" to building, "floor" to floor, "onDate" to onDate)))
     }
 
@@ -48,16 +74,18 @@ class NativeMapRepository(private val request: suspend (SavedAccount, String) ->
     }
 
     companion object {
+        private const val CURRENT_BUILDING = "current-map"
+        private const val CURRENT_FLOOR = "all-rooms"
         private fun requireDate(value: String) { require(value.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) { "请选择预约日期" } }
         private fun path(endpoint: String, vararg fields: Pair<String, String>): String {
             val url = (LibraryRepository.BASE_URL + endpoint).toHttpUrl().newBuilder().apply {
                 fields.forEach { (name, value) -> addQueryParameter(name, value) }
             }.build()
-            return url.encodedPath + "?" + url.encodedQuery
+            return LibraryRepository.stripBasePath(url.encodedPath) + "?" + url.encodedQuery
         }
 
         private fun requireData(value: String) {
-            if (LibraryHtml.parse(value).selectFirst("form[action='/auth/signIn']") != null)
+            if (LibraryHtml.isLoginPage(LibraryHtml.parse(value)))
                 throw LoginFailure(FailureKind.CREDENTIALS, "登录已失效，请重新登录")
         }
 
@@ -108,6 +136,22 @@ class NativeMapRepository(private val request: suspend (SavedAccount, String) ->
             }
             val document = LibraryHtml.parse(response)
             val container = document.selectFirst("#seatLayout") ?: document.body()
+            val positioned = container.select("#viewer > li[id^=seat_]")
+            if (positioned.isNotEmpty()) {
+                fun coordinate(element: Element, name: String): Int? =
+                    Regex("(?:^|;)\\s*" + name + "\\s*:\\s*(\\d+)px", RegexOption.IGNORE_CASE)
+                        .find(element.attr("style"))?.groupValues?.get(1)?.toIntOrNull()
+                val points = positioned.mapNotNull { element ->
+                    val x = coordinate(element, "left") ?: return@mapNotNull null
+                    val y = coordinate(element, "top") ?: return@mapNotNull null
+                    Triple(element, x, y)
+                }
+                if (points.size != positioned.size) throw LoginFailure(FailureKind.PROTOCOL, "座位布局坐标无法读取，请刷新重试")
+                val xs = points.map { it.second }.distinct().sorted()
+                val ys = points.map { it.third }.distinct().sorted()
+                val cells = points.map { (element, x, y) -> parseCell(element, ys.indexOf(y), xs.indexOf(x), 1, 1, roomName) }
+                return NativeRoomLayout(roomId, roomName, ys.size, xs.size, cells)
+            }
             val table = container.selectFirst("table")
             val rows = if (table != null) table.select("tr").filter { it.parents().firstOrNull { parent -> parent.tagName() == "table" } === table }
                 else container.select("ul").filter { row -> row.children().any { it.tagName() == "li" } && row.parents().none { it.tagName() == "li" } }
@@ -142,14 +186,14 @@ class NativeMapRepository(private val request: suspend (SavedAccount, String) ->
         private fun parseCell(element: Element, row: Int, column: Int, rowSpan: Int, columnSpan: Int, room: String): NativeMapCell {
             val seatElement = if (element.id().startsWith("seat_")) element else element.selectFirst("[id^=seat_]")
             val anchor = seatElement?.selectFirst("a")
-            val classes = (element.className() + " " + anchor?.className().orEmpty()).lowercase()
+            val classes = (element.className() + " " + anchor?.className().orEmpty() + " " + anchor?.selectFirst("i")?.className().orEmpty()).lowercase()
             val classTokens = classes.split(Regex("\\s+"))
             fun hasStatus(vararg names: String) = classTokens.any { token ->
                 names.any { token == it || token.startsWith("${it}_") }
             }
             val title = anchor?.attr("title").orEmpty()
             val local = anchor?.attr("local").equals("true", ignoreCase = true)
-            val available = anchor?.classNames()?.any { it == "idle" || it.startsWith("idle_") } == true && !local
+            val available = hasStatus("idle") && !local
             val seat = if (seatElement != null && anchor != null && anchor.text().isNotBlank()) LibrarySeat(
                 seatElement.id().removePrefix("seat_"), anchor.text().trim(), room,
                 title.ifBlank { when {

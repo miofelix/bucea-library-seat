@@ -1,5 +1,6 @@
 package cn.edu.bucea.library
 
+import cn.edu.bucea.library.data.FailureKind
 import cn.edu.bucea.library.data.LoginFailure
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
@@ -10,8 +11,9 @@ internal object CampusAccessPolicy {
         access == CampusAccess.UNREACHABLE && !busy
 
     fun afterFailure(previous: CampusAccess, error: Throwable): CampusAccess = when (error) {
-        // All LoginFailure variants come from a server response/protocol decision, including HTTP 5xx.
-        is LoginFailure -> CampusAccess.REACHABLE
+        // HTTP failures mean the service is unavailable to the app, even if the host replied.
+        is LoginFailure ->
+            if (error.kind == FailureKind.NETWORK) CampusAccess.UNREACHABLE else CampusAccess.REACHABLE
         is IOException -> CampusAccess.UNREACHABLE
         else -> previous
     }

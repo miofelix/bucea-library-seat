@@ -56,7 +56,7 @@ class LibraryFunctionsRepository(
                         "查询频率过快，请完成图片验证", data.optString("userId"))
                 }
                 val document = LibraryHtml.parse(response)
-                if (document.selectFirst("form[action='/auth/signIn']") != null)
+                if (LibraryHtml.isLoginPage(document))
                     throw LoginFailure(FailureKind.CREDENTIALS, "登录已失效，请重新登录")
                 if (response.contains("clickVerifyCode(") || response.contains("您操作的频率太快"))
                     return SeatPage(emptyList(), 0, null, true, "查询频率过快，请完成图片验证")
@@ -85,7 +85,7 @@ class LibraryFunctionsRepository(
         parseTimes(request(account, path("/freeBook/ajaxGetTime", "id" to seatId, "date" to onDate)))
 
     suspend fun endTimes(account: SavedAccount, seatId: String, onDate: String, start: String): SeatTimes =
-        parseTimes(request(account, path("/freeBook/ajaxGetEndTime", "seat" to seatId, "date" to onDate, "start" to start)))
+        parseTimes(request(account, path("/apiExtend/getEndTime", "seat" to seatId, "date" to onDate, "start" to start)))
 
     suspend fun history(account: SavedAccount, offset: Int? = null): ReservationHistory {
         if (offset == null) return parseHistory(authenticatedPage(account, "/history?type=SEAT"))
@@ -128,16 +128,16 @@ class LibraryFunctionsRepository(
             "预约状态已改变，请同步记录后重试"
         }
         val url = (LibraryRepository.BASE_URL + action).toHttpUrl()
-        require(action.startsWith("/") && !action.startsWith("//") && url.host == "10.1.20.7" &&
+        require(action.startsWith("/") && !action.startsWith("//") && url.host == LibraryRepository.BASE_URL.toHttpUrl().host &&
             url.encodedPath.contains("cancel", ignoreCase = true)) { "取消操作参数异常，请更新记录" }
         val response = if (matched.cancelMethod == "POST") {
-            require(url.encodedPath == "/reservation/cancel" && !matched.reservationId.isNullOrBlank()) { "取消操作参数异常，请更新记录" }
+            require(LibraryRepository.stripBasePath(url.encodedPath) == "/reservation/cancel" && !matched.reservationId.isNullOrBlank()) { "取消操作参数异常，请更新记录" }
             val form = freshDocument.select("form[action][method]").firstOrNull {
                 schoolPath(it.attr("action")) == action && it.attr("method").equals("post", true) &&
                     it.selectFirst("input[name=id]")?.attr("value") == matched.reservationId
             } ?: throw IllegalArgumentException("预约状态已改变，请同步记录后重试")
             val fields = form.select("input[type=hidden][name]").associate { it.attr("name") to it.attr("value") }
-            require(!fields["SYNCHRONIZER_TOKEN"].isNullOrBlank() && fields["SYNCHRONIZER_URI"] == "/history" &&
+            require(!fields["SYNCHRONIZER_TOKEN"].isNullOrBlank() && LibraryHtml.schoolPath(fields["SYNCHRONIZER_URI"].orEmpty()) == "/history" &&
                 fields["id"] == matched.reservationId) { "取消预约校验参数已失效，请刷新记录" }
             markSubmitted(account.id, "cancel", fields.getValue("SYNCHRONIZER_TOKEN"))
             post(account, action, fields)
@@ -147,7 +147,7 @@ class LibraryFunctionsRepository(
             return ReservationResult(data.optString("status") == "success", data.optString("message").ifBlank { "取消请求已提交，请同步记录核实" })
         }
         val document = LibraryHtml.parse(response)
-        if (document.selectFirst("form[action='/auth/signIn']") != null) throw LoginFailure(FailureKind.CREDENTIALS, "登录已失效，请重新登录")
+        if (LibraryHtml.isLoginPage(document)) throw LoginFailure(FailureKind.CREDENTIALS, "登录已失效，请重新登录")
         val canceled = parseHistory(document).items.firstOrNull { it.id == record.id }
         if (canceled?.status?.contains("取消") == true)
             return ReservationResult(true, "取消预约成功")
@@ -196,7 +196,7 @@ class LibraryFunctionsRepository(
     suspend fun reservationDetails(account: SavedAccount, record: LibraryHistoryItem): LibraryHistoryItem {
         val target = record.detailPath ?: throw IllegalArgumentException("这条记录没有可读取的详情")
         val url = (LibraryRepository.BASE_URL + target).toHttpUrl()
-        require(target.startsWith("/") && !target.startsWith("//") && url.encodedPath == "/view" &&
+        require(target.startsWith("/") && !target.startsWith("//") && LibraryRepository.stripBasePath(url.encodedPath) == "/view" &&
             url.queryParameter("id") == record.reservationId && url.queryParameter("type") == "SEAT") { "预约详情参数无效" }
         val document = authenticatedPage(account, target)
         val receipt = parseReservationResult(document).receipt
@@ -249,10 +249,10 @@ class LibraryFunctionsRepository(
             require(endMinutes != null && endMinutes in 1..1440) { "请选择续约结束时间" }
             require(extensionTimes(account).options.any { it.value == endTime }) { "该续约时段已失效，请重新选择" }
             path("/user/extend", "endTime" to endTime)
-        } else "/user/$action"
+        } else if (action == "checkIn") "/checkInFilter/myCheckIn" else "/user/$action"
         val response = request(account, endpoint)
         if (!response.trimStart().startsWith("{")) {
-            if (LibraryHtml.parse(response).selectFirst("form[action='/auth/signIn']") != null)
+            if (LibraryHtml.isLoginPage(LibraryHtml.parse(response)))
                 throw LoginFailure(FailureKind.CREDENTIALS, "登录已失效，请重新登录")
             // The school saves an extension, then redirects /user/extend to its generic error page.
             // Read the outcome back once instead of reporting that page as a failure or a logout.
@@ -281,7 +281,9 @@ class LibraryFunctionsRepository(
 
     suspend fun prepareReservation(account: SavedAccount, selection: ReservationSelection): PreparedReservation {
         val document = authenticatedPage(account, "/self")
-        val form = document.selectFirst("form#reserveForm[action='/selfRes']")
+        val form = document.selectFirst("form#reserveForm[action]")?.takeIf {
+            LibraryHtml.schoolPath(it.attr("action")) in setOf("/selfRes", "/apiExtend/resSpecial") && it.attr("method").equals("post", true)
+        }
             ?: throw LoginFailure(FailureKind.PROTOCOL, "预约接口已变更，请更新应用后重试")
         val fields = form.select("input[type=hidden][name]").associate { it.attr("name") to it.attr("value") }
         if (fields["SYNCHRONIZER_TOKEN"].isNullOrBlank())
@@ -290,7 +292,7 @@ class LibraryFunctionsRepository(
         // Verification-enabled installations require a server-validated native challenge.
         val verification = scripts.contains(Regex("""reservationCaptcha[^\n]*(?:\.html|\.append|captcha|Captcha)""")) ||
             form.selectFirst("input[name=authid]")?.attr("value")?.let { it.isNotBlank() && it != "-1" } == true
-        return PreparedReservation(selection, fields, verification, account.id)
+        return PreparedReservation(selection, fields, verification, account.id, actionPath = LibraryHtml.schoolPath(form.attr("action"))!!)
     }
 
     /** Call only after the user confirms the displayed seat, date and times. */
@@ -313,9 +315,10 @@ class LibraryFunctionsRepository(
             reservation.verificationAuthId?.let { mapOf("authid" to it) }.orEmpty()
         val token = requireNotNull(fields["SYNCHRONIZER_TOKEN"])
         markSubmitted(account.id, "reserve", token)
-        val response = post(account, "/selfRes", fields)
+        require(reservation.actionPath in setOf("/selfRes", "/apiExtend/resSpecial")) { "预约接口无效，请重新选择座位" }
+        val response = post(account, reservation.actionPath, fields)
         val document = LibraryHtml.parse(response)
-        if (document.selectFirst("form[action='/auth/signIn']") != null)
+        if (LibraryHtml.isLoginPage(document))
             throw LoginFailure(FailureKind.CREDENTIALS, "登录已失效，请重新登录后预约")
         return parseReservationResult(document)
     }
@@ -330,7 +333,7 @@ class LibraryFunctionsRepository(
     private suspend fun authenticatedPage(account: SavedAccount, path: String): Document {
         val document = LibraryHtml.parse(request(account, path))
         val identity = document.selectFirst("#sysUsername")?.attr("value")
-        if (document.selectFirst("form[action='/auth/signIn']") != null || (identity != null && identity != account.username))
+        if (LibraryHtml.isLoginPage(document) || (identity != null && identity != account.username))
             throw LoginFailure(FailureKind.CREDENTIALS, "登录已失效，请重新登录")
         return document
     }
@@ -338,11 +341,11 @@ class LibraryFunctionsRepository(
     companion object {
         /** Normalize only URLs on the school origin, never an external form/link target. */
         private fun schoolPath(target: String): String? {
-            val base = LibraryRepository.BASE_URL.toHttpUrl()
+            val base = (LibraryRepository.BASE_URL + "/").toHttpUrl()
             val url = base.resolve(target.trim()) ?: return null
             if (target.isBlank() || url.scheme != base.scheme || url.host != base.host || url.port != base.port ||
                 url.username.isNotBlank() || url.password.isNotBlank()) return null
-            return url.encodedPath + (url.encodedQuery?.let { "?$it" } ?: "")
+            return LibraryRepository.stripBasePath(url.encodedPath) + (url.encodedQuery?.let { "?$it" } ?: "")
         }
 
         private fun matchesName(label: String, name: String): Boolean {
@@ -354,14 +357,14 @@ class LibraryFunctionsRepository(
         fun parseMapSeats(document: Document, room: String): List<LibrarySeat> = document.select("li[id^=seat_]").mapNotNull {
             val link = it.selectFirst("a") ?: return@mapNotNull null
             LibrarySeat(it.id().removePrefix("seat_"), link.text(), room, link.attr("title").ifBlank { link.className() },
-                link.hasClass("idle") && link.attr("local") != "true")
+                (link.hasClass("idle") || link.selectFirst("i.idle") != null) && link.attr("local") != "true")
         }.filter { it.id.isNotBlank() && it.label.isNotBlank() }
 
         private fun path(endpoint: String, vararg fields: Pair<String, String>): String {
             val url = (LibraryRepository.BASE_URL + endpoint).toHttpUrl().newBuilder().apply {
                 fields.forEach { (name, value) -> addQueryParameter(name, value) }
             }.build()
-            return url.encodedPath + "?" + url.encodedQuery
+            return LibraryRepository.stripBasePath(url.encodedPath) + "?" + url.encodedQuery
         }
 
         private fun json(response: String): JSONObject {
@@ -408,7 +411,7 @@ class LibraryFunctionsRepository(
                 }, verificationRequired = verification, verificationUserId = data.optString("userId"))
             }
             val document = LibraryHtml.parse(response)
-            if (document.selectFirst("form[action='/auth/signIn']") != null)
+            if (LibraryHtml.isLoginPage(document))
                 throw LoginFailure(FailureKind.CREDENTIALS, "登录已失效，请重新登录")
             val options = document.select("a[time]").filterNot { it.hasClass("disable") || it.hasClass("disabled") ||
                 it.parent()?.hasClass("disabled") == true || it.parent()?.hasClass("disable") == true }
@@ -428,7 +431,7 @@ class LibraryFunctionsRepository(
                 val details = item.select("dd").map { it.text() }.filter { it.isNotBlank() }
                 val detail = item.select("a[href]").mapNotNull { schoolPath(it.attr("href")) }.firstOrNull {
                     val url = (LibraryRepository.BASE_URL + it).toHttpUrl()
-                    url.encodedPath == "/view" && url.queryParameter("type") == "SEAT" &&
+                    LibraryRepository.stripBasePath(url.encodedPath) == "/view" && url.queryParameter("type") == "SEAT" &&
                         url.queryParameter("id")?.matches(Regex("[0-9]+")) == true
                 }
                 val detailId = detail?.let { (LibraryRepository.BASE_URL + it).toHttpUrl().queryParameter("id") }

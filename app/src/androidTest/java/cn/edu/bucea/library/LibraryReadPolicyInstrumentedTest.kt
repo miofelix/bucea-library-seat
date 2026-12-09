@@ -14,6 +14,8 @@ class LibraryReadPolicyInstrumentedTest {
         assertTrue(LibraryReadPolicy.permitsRetry("GET", "/freeBook/ajaxGetRooms?id=1"))
         assertTrue(LibraryReadPolicy.permitsRetry("GET", "/freeBook/ajaxGetTime?id=5773&date=2026-10-14"))
         assertTrue(LibraryReadPolicy.permitsRetry("GET", "/mapBook/getSeatsByRoom"))
+        assertTrue(LibraryReadPolicy.permitsRetry("GET", "/mapBook/mapSummary"))
+        assertTrue(LibraryReadPolicy.permitsRetry("GET", "/apiExtend/getEndTime"))
         assertTrue(LibraryReadPolicy.permitsRetry("GET", "/history"))
         assertTrue(LibraryReadPolicy.permitsRetry("GET", "/user/getTimeExtend"))
     }
@@ -22,7 +24,7 @@ class LibraryReadPolicyInstrumentedTest {
     fun redirectsToMutationsAndUnknownPathsNeverInheritReadRetry() {
         // Reevaluate each redirect target, even when the original request is a whitelisted GET.
         assertTrue(LibraryReadPolicy.permitsRetry("GET", "/self"))
-        for (path in listOf("/selfRes", "/user/checkIn", "/user/leave", "/user/resume",
+        for (path in listOf("/selfRes", "/checkInFilter/myCheckIn", "/user/leave", "/user/resume",
             "/user/stopUsing", "/user/extend?endTime=600", "/logout", "/freeBook/newOperation")) {
             assertFalse("Mutation/unknown target must not retry: $path", LibraryReadPolicy.permitsRetry("GET", path))
         }

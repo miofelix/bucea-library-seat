@@ -75,7 +75,7 @@ class ReservationActionsTest {
             var mutations = 0
             val repository = LibraryFunctionsRepository(request = { _, endpoint ->
                 if (endpoint == "/self") page("RESERVE") else {
-                    assertEquals("/user/checkIn", endpoint)
+                    assertEquals("/checkInFilter/myCheckIn", endpoint)
                     mutations++
                     reply
                 }
@@ -94,7 +94,7 @@ class ReservationActionsTest {
             calls += endpoint
             when (endpoint) {
                 "/self" -> page("RESERVE")
-                "/user/checkIn" -> """{"status":"success","data":{"id":1,"receipt":"0000-001-1","status":"CHECK_IN",""" +
+                "/checkInFilter/myCheckIn" -> """{"status":"success","data":{"id":1,"receipt":"0000-001-1","status":"CHECK_IN",""" +
                     """"statusDisplay":"使用中","onDate":"2026 年 10 月 20 日","begin":"16 : 39","end":"17 : 00",""" +
                     """"location":"图书馆3层三层外环区，座位号013B"},"message":"您已登记入场","code":"0"}"""
                 else -> error("Unexpected request")
@@ -106,7 +106,7 @@ class ReservationActionsTest {
         assertEquals("您已登记入场", result.message)
         assertEquals("使用中", result.receipt?.status)
         assertEquals("图书馆3层三层外环区，座位号013B", result.receipt?.location)
-        assertEquals(listOf("/self", "/user/checkIn"), calls)
+        assertEquals(listOf("/self", "/checkInFilter/myCheckIn"), calls)
     }
 
     @Test fun reservationCheckedInBySchoolAfterEntryIsReportedWithoutResubmitting() = runTest {

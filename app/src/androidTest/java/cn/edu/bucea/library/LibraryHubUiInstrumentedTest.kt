@@ -218,7 +218,7 @@ class LibraryHubUiInstrumentedTest {
             LibraryFunctionsRepository(request = { _, endpoint ->
                 when (endpoint) {
                     "/self" -> """<script>var userInfo='{"currentReservationStatus":"RESERVE","softMode":false}';</script>"""
-                    "/user/checkIn" -> """{"status":"fail","message":"位置限制","data":{"status":"LOC_RESTRICT"}}"""
+                    "/checkInFilter/myCheckIn" -> """{"status":"fail","message":"位置限制","data":{"status":"LOC_RESTRICT"}}"""
                     else -> error("Unexpected synthetic request")
                 }
             }, post = { _, _, _ -> error("Unexpected mutation") })

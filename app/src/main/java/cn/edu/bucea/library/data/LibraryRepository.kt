@@ -12,6 +12,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -31,8 +32,8 @@ internal object LibraryReadPolicy {
     private val retryablePaths = setOf(
         "/", "/login", "/self", "/map", "/history", "/freeBook/fav", "/user/violations",
         "/auth/createCaptcha", "/freeBook/ajaxGetRooms", "/freeBook/ajaxSearch",
-        "/freeBook/ajaxGetTime", "/freeBook/ajaxGetEndTime", "/mapBook/ajaxGetFloor",
-        "/mapBook/ajaxGetRooms", "/mapBook/getSeatsByRoom", "/user/viewMoreHistory",
+        "/freeBook/ajaxGetTime", "/freeBook/ajaxGetEndTime", "/apiExtend/getEndTime", "/mapBook/ajaxGetFloor",
+        "/mapBook/ajaxGetRooms", "/mapBook/mapSummary", "/mapBook/getSeatsByRoom", "/user/viewMoreHistory",
         "/user/viewMoreViolations", "/user/getRollText", "/user/getTimeExtend",
     )
 
@@ -40,7 +41,33 @@ internal object LibraryReadPolicy {
 }
 
 class LibraryRepository(private val store: AccountStore, private val ocr: DdddOcr) {
-    companion object { const val BASE_URL = "http://10.1.20.7" }
+    companion object {
+        // The official HTTPS entry point is reachable on library networks that reject the legacy IP.
+        const val BASE_URL = "https://library.bucea.edu.cn/seat"
+
+        /** 允许访问的主机白名单（`requireCampusUrl` 用它防开放重定向/越权请求）。 */
+        private const val ALLOWED_HOST = "library.bucea.edu.cn"
+
+        /** BASE_URL 里的路径前缀（`/seat`）。为空时所有规范化都是恒等。 */
+        val BASE_PATH: String = BASE_URL.toHttpUrl().encodedPath.trimEnd('/')
+
+        /**
+         * 把「站点绝对路径」还原成「相对站点根」的形式。
+         *
+         * 加了 `/seat` 前缀后，`/view` 实际是 `/seat/view`，但代码里大量地方
+         * 仍按旧入口的写法比较（`encodedPath == "/view"`、重试白名单 `"/login"` 等）。
+         * 统一在这里剥掉前缀，避免逐处改动引入遗漏。
+         */
+        fun stripBasePath(path: String): String {
+            val prefix = BASE_PATH
+            return when {
+                prefix.isEmpty() -> path
+                path == prefix -> "/"
+                path.startsWith("$prefix/") -> path.removePrefix(prefix)
+                else -> path
+            }
+        }
+    }
     private data class Session(val jar: SessionCookieJar, val client: OkHttpClient, val readClient: OkHttpClient)
     private data class Reply(val code: Int, val headers: Headers, val body: String)
     private val sessions = mutableMapOf<String, Session>()
@@ -58,7 +85,7 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
 
     private fun requireCampusUrl(request: Request) {
         val url = request.url
-        if (url.host != "10.1.20.7" || url.scheme != "http" || url.port != 80)
+        if (url.host != ALLOWED_HOST || url.scheme != "https" || url.port != 443)
             throw LoginFailure(FailureKind.PROTOCOL, "已阻止离开校园内网的请求")
     }
 
@@ -70,7 +97,7 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
 
     private fun logFailure(request: Request, error: Throwable) {
         // No query, message, body, account, cookie or token is written to Logcat.
-        val path = if (request.url.encodedPath.startsWith("/cap/captcha/")) "/cap/captcha/[redacted]" else request.url.encodedPath
+        val path = if (stripBasePath(request.url.encodedPath).startsWith("/cap/captcha/")) "/cap/captcha/[redacted]" else request.url.encodedPath
         Log.w("LibraryNetwork", "$path ${error.javaClass.simpleName} cause=${error.cause?.javaClass?.simpleName.orEmpty()}")
     }
 
@@ -101,7 +128,7 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
         var next = request
         repeat(6) { hop ->
             requireCampusUrl(next)
-            val chosen = if (LibraryReadPolicy.permitsRetry(next.method, next.url.encodedPath)) readClient ?: client else client
+            val chosen = if (LibraryReadPolicy.permitsRetry(next.method, stripBasePath(next.url.encodedPath))) readClient ?: client else client
             val response = exchange(chosen, next)
                 if (response.code in listOf(301, 302, 303, 307, 308)) {
                     val target = response.headers["Location"]?.let { next.url.resolve(it) }
@@ -113,7 +140,16 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
                     next = builder.build()
                     requireCampusUrl(next)
                 } else {
-                    if (response.code !in 200..299) throw LoginFailure(FailureKind.NETWORK, "服务暂不可用（HTTP ${response.code}）")
+                    if (response.code !in 200..299) {
+                        val message = when {
+                            response.code == 401 || response.code == 403 ->
+                                "当前网络被图书馆服务拒绝（HTTP ${response.code}）。请连接校园网或图书馆 Wi-Fi，" +
+                                    "完成校园网认证后点「重新检测连接」"
+                            response.code in 500..599 -> "图书馆服务暂时不可用（HTTP ${response.code}），请稍后重试"
+                            else -> "服务暂不可用（HTTP ${response.code}）"
+                        }
+                        throw LoginFailure(FailureKind.NETWORK, message)
+                    }
                     return response.body
                 }
         }

@@ -80,7 +80,7 @@ class NativeAccountRepository(
         var acknowledged = false
         try {
             val document = LibraryHtml.parse(request(account, "/logout"))
-            acknowledged = document.selectFirst("form[action='/auth/signIn']") != null
+            acknowledged = LibraryHtml.isLoginPage(document)
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
@@ -94,13 +94,13 @@ class NativeAccountRepository(
     companion object {
         fun passwordForm(account: SavedAccount, document: Document): Map<String, String> {
             val username = document.selectFirst("#sysUsername")?.attr("value")
-            if (document.selectFirst("form[action='/auth/signIn']") != null ||
-                (username != null && username != account.username) || document.selectFirst("a[href='/logout']") == null)
+            if (LibraryHtml.isLoginPage(document) ||
+                (username != null && username != account.username) || LibraryHtml.link(document, "/logout") == null)
                 throw LoginFailure(FailureKind.CREDENTIALS, "登录已失效，请重新登录后修改密码")
-            val form = document.selectFirst("form[action='/user/updateCredentials'][method=post]")
+            val form = LibraryHtml.form(document, "/user/updateCredentials")?.takeIf { it.attr("method").equals("post", true) }
                 ?: throw LoginFailure(FailureKind.PROTOCOL, "修改密码接口已变更，请稍后重试")
             val fields = form.select("input[type=hidden][name]").associate { it.attr("name") to it.attr("value") }
-            if (fields["SYNCHRONIZER_TOKEN"].isNullOrBlank() || fields["SYNCHRONIZER_URI"] != "/user/password" ||
+            if (fields["SYNCHRONIZER_TOKEN"].isNullOrBlank() || LibraryHtml.schoolPath(fields["SYNCHRONIZER_URI"].orEmpty()) != "/user/password" ||
                 listOf("password", "newPassword", "newPasswordConfirm").any { form.selectFirst("input[name=$it]") == null })
                 throw LoginFailure(FailureKind.PROTOCOL, "修改密码表单校验失败，请刷新后重试")
             return fields
