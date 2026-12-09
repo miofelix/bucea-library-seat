@@ -121,6 +121,15 @@ class RegionOverviewRepositoryTest {
         assertTrue(state.discoveryComplete)
     }
 
+    @Test fun unexpectedMapPageIsNotReportedAsMissingTodaysSeats() = runTest {
+        val calls = mutableListOf<HttpUrl>()
+        val state = repository(calls) { "<html><title>出错了</title><body>暂时无法处理请求</body></html>" }.load(account)
+        assertEquals(1, calls.size)
+        assertTrue(state.regions.isEmpty())
+        assertTrue(state.error!!.contains("地图页面内容异常"))
+        assertFalse(state.error!!.contains("未提供今日"))
+    }
+
     @Test fun missingTodayNeverFallsBackToFutureDateOrContinuesDiscovery() = runTest {
         val calls = mutableListOf<HttpUrl>()
         val state = repository(calls) { options(dates = "2030-01-16") }.load(account)

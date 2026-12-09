@@ -30,7 +30,7 @@ class NativeVerificationRepository(
         val tokenFields = values("sysToken")
         val tokens = tokenFields.filter(String::isNotEmpty).toSet()
         val token = tokens.singleOrNull().orEmpty()
-        require(page.selectFirst("form[action='/auth/signIn']") == null &&
+        require(!LibraryHtml.isLoginPage(page) &&
             usernames == setOf(account.username)) { "登录状态已变化，请重新登录" }
         require(tokenFields.isNotEmpty() && tokens.size == 1 && token.matches(Regex("[A-Za-z0-9-]+"))) {
             "学校暂未提供有效验证参数，请刷新区域后重试"
@@ -57,7 +57,7 @@ class NativeVerificationRepository(
         val url = (LibraryRepository.BASE_URL + "/cap/checkCaptcha").toHttpUrl().newBuilder()
             .addQueryParameter("a", encoded).addQueryParameter("token", challenge.token)
             .addQueryParameter("userId", context.userId).build()
-        val data = response(request(account, url.encodedPath + "?" + url.encodedQuery))
+        val data = response(request(account, LibraryRepository.stripBasePath(url.encodedPath) + "?" + url.encodedQuery))
         requireSuccess(data)
         return VerificationProof(account.id, challenge.token, System.currentTimeMillis())
     }

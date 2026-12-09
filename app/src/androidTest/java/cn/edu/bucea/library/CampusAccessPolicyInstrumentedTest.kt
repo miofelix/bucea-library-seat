@@ -25,10 +25,10 @@ class CampusAccessPolicyInstrumentedTest {
     }
 
     @Test
-    fun schoolHttpAndLoginErrorsProveReachabilityWhileTransportFailureDoesNot() {
+    fun httpAndTransportFailuresAreUnavailableButLoginErrorsProveReachability() {
         for (kind in FailureKind.entries) {
-            assertEquals("A server reply cannot be labeled as an inaccessible campus network", CampusAccess.REACHABLE,
-                CampusAccessPolicy.afterFailure(CampusAccess.UNKNOWN, LoginFailure(kind, "synthetic server reply")))
+            val expected = if (kind == FailureKind.NETWORK) CampusAccess.UNREACHABLE else CampusAccess.REACHABLE
+            assertEquals(expected, CampusAccessPolicy.afterFailure(CampusAccess.UNKNOWN, LoginFailure(kind, "synthetic server reply")))
         }
         assertEquals(CampusAccess.UNREACHABLE, CampusAccessPolicy.afterFailure(CampusAccess.REACHABLE, IOException("synthetic connection failure")))
         assertEquals(CampusAccess.REACHABLE, CampusAccessPolicy.afterFailure(CampusAccess.REACHABLE, IllegalArgumentException("invalid local input")))

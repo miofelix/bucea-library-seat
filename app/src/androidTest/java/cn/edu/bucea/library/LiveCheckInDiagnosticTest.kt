@@ -74,7 +74,7 @@ class LiveCheckInDiagnosticTest {
                 }
                 // A single explicit mutation, only for a reservation currently awaiting check-in.
                 if (arguments.getString("live_checkin_submit") == "true" && state.status == "RESERVE") {
-                    val response = library.request(current, "/user/checkIn")
+                    val response = library.request(current, "/checkInFilter/myCheckIn")
                     if (capture) File(directory, "checkin-response.txt").writeText(response)
                     // Receipts can embed account digits; print only result fields.
                     val data = runCatching { JSONObject(response) }.getOrNull()
