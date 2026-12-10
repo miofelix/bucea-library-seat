@@ -42,7 +42,7 @@ private data class LicenseDocument(
 )
 
 private val licenseDocuments = listOf(
-    LicenseDocument("本项目 · MIT", "© 2026 Yu Fan（樊彧）", "LICENSE.txt"),
+    LicenseDocument("本项目 · MIT", "© 2026 bucea-library-seat 全体贡献者", "LICENSE.txt"),
     LicenseDocument("第三方组件说明", "组件来源、授权范围与版权声明", "licenses/THIRD_PARTY_NOTICES.txt"),
     LicenseDocument("AndroidX 与 Jetpack Compose", "Apache License 2.0", "licenses/AndroidX-LICENSE.txt"),
     LicenseDocument("Kotlin", "Apache License 2.0", "licenses/Kotlin-LICENSE.txt"),
@@ -71,7 +71,7 @@ internal fun OpenSourceLicensesSheet(onDismiss: () -> Unit) {
                 if (selected == null) {
                     LazyColumn {
                         item {
-                            Text("北建大图书馆选座由 Yu Fan（樊彧）开发，原创代码采用 MIT 许可。感谢以下开源项目。",
+                            Text("北建大图书馆选座由 bucea-library-seat 全体贡献者开发，原创代码采用 MIT 许可。感谢以下开源项目。",
                                 style = MaterialTheme.typography.bodyMedium, color = Muted)
                             Text("全部许可均可离线阅读。", style = MaterialTheme.typography.bodySmall,
                                 color = Muted, modifier = Modifier.padding(top = 8.dp, bottom = 12.dp))

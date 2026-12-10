@@ -531,10 +531,11 @@ private fun AboutSheet(onDismiss: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(LibrarySpacing.sectionGap)) {
             Text("为建大同学准备的图书馆入口", style = MaterialTheme.typography.titleMedium, color = Ink)
             Text("更方便地选座、查看地图和管理预约。此应用为第三方客户端。", style = MaterialTheme.typography.bodySmall, color = Muted)
-            Text("开发作者：樊彧", color = Ink, fontSize = 14.sp)
+            Text("开发：bucea-library-seat 全体贡献者", color = Ink, fontSize = 14.sp)
             Text("欢迎分享使用体验、反馈问题，也欢迎安利给同学。", style = MaterialTheme.typography.bodySmall, color = Muted)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { uriHandler.openUri(ProjectUrl) }) { Text("GitHub 项目") }
+                TextButton(onClick = { uriHandler.openUri("$ProjectUrl/graphs/contributors") }) { Text("贡献者") }
                 TextButton(onClick = { uriHandler.openUri("$ProjectUrl/issues") }) { Text("提交问题") }
             }
         }

@@ -45,7 +45,13 @@
 
 遇到问题或有好主意，欢迎提交 [GitHub Issue](https://github.com/miofelix/bucea-library-seat/issues)，或加入 **QQ 交流群：1109482748**。
 
-开发作者：樊彧。
+## 贡献者
+
+感谢每一位为本项目贡献代码的同学：
+
+<a href="https://github.com/miofelix/bucea-library-seat/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=miofelix/bucea-library-seat" alt="bucea-library-seat 贡献者" />
+</a>
 
 ## 开源许可
 
