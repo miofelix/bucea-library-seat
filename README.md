@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  正式版 v1.0.6 · <a href="docs/releases/1.0.6.md">更新说明</a>
+  测试版 v1.0.7-beta.1 · <a href="docs/releases/1.0.7.md">更新说明</a> ｜ 正式版 v1.0.6 · <a href="docs/releases/1.0.6.md">更新说明</a>
 </p>
 
 这是北京建筑大学图书馆的**非官方客户端**，为同学们提供更方便的选座与预约体验。

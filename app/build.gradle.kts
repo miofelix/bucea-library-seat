@@ -17,8 +17,8 @@ android {
         applicationId = "cn.edu.bucea.library"
         minSdk = 26
         targetSdk = 35
-        versionCode = 20
-        versionName = "1.0.6"
+        versionCode = 21
+        versionName = "1.0.7"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
