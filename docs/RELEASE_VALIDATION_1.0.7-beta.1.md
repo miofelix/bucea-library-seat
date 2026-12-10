@@ -29,3 +29,17 @@
 | `BUCEA-Library-Seat-v1.0.7-x86_64.apk` | 35169402 | `8bb331fc8d2b7bf07a4ca92e12a7672cb8a1d3db2154d2bc0eb217b99ac50a5a` |
 
 构建、暂存日志保存在忽略的 `.private/release-1.0.7-beta.1/`。
+
+## 发布与分发
+
+- 发布提交：`38fe7140cf4cfa5505eebfb4284cc9fae6d27d5c`，`v1.0.7-beta.1` 标签指向同一提交。
+- GitHub Release `v1.0.7-beta.1` 以 Pre-release 发布，Release ID 为 `476012393`，通用包、四种架构包、`SHA256SUMS`、`update.json` 共七个附件齐全。
+- 发布工作流 [`48442334038`](https://github.com/miofelix/bucea-library-seat/actions/runs/48442334038) 的 `publish` 与 `website` 两个 job 均成功。
+- 正式版与测试版共用同一更新流，本测试版已成为 Android 更新清单和官网的当前版本，1.0.6 用户会收到带测试版标记的更新提示。
+
+## 公网最终核对
+
+- Android 更新清单和官网下载元数据均为 **1.0.7 / versionCode 21 / v1.0.7-beta.1 / Release ID 476012393**，`prerelease` 为 `true`。
+- 从 R2 完整下载五个 APK，大小和 SHA-256 全部匹配本地签名产物。
+- 官网与 GitHub Pages 均显示 v1.0.7 测试版，五种下载入口均指向 `releases/v1.0.7-beta.1/` 下的对应 APK。
+- 未执行真实手机上的应用内更新下载安装；完整公网下载不计作该安装事务。
