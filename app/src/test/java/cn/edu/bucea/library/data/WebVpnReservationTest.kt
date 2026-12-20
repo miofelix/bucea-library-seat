@@ -100,4 +100,32 @@ class WebVpnReservationTest {
         assertFalse(refused.success)
         assertFalse(refused.outcomeUncertain)
     }
+
+    @Test fun absoluteHistoryTargetsAreReducedToPathsOnTheSelectedOriginOnly() = runTest {
+        fun record(host: String, route: AccessRoute): LibraryHistoryItem {
+            val page = """<div class="myReserveList"><dl><dt>明天</dt><dd>
+              <a href="$host/view?type=SEAT&amp;id=9876">038B</a></dd>
+              <form action="$host/reservation/cancel" method="POST"><input name="id" value="9876"></form>
+              <span class="normal">待签到</span></dl></div>"""
+            return LibraryFunctionsRepository.parseHistory(LibraryHtml.parse(page), route = route).items.single()
+        }
+        val direct = record("http://10.1.20.7", AccessRoute.CAMPUS)
+        assertEquals("/reservation/cancel", direct.cancelPath)
+        assertEquals("/view?type=SEAT&id=9876", direct.detailPath)
+        val proxy = record(WebVpnPolicy.BASE, AccessRoute.WEB_VPN)
+        assertEquals(direct.detailPath, proxy.detailPath)
+        assertEquals(direct.reservationId, proxy.reservationId)
+        assertNull(proxy.cancelPath)
+        assertNull(proxy.cancelMethod)
+        val repo = LibraryFunctionsRepository({ _, _ -> fail("VPN cancel must not read a form"); "" },
+            { _, _, _ -> fail("VPN cancellation must never submit"); "" })
+        assertTrue(runCatching { repo.cancelHistory(account, direct) }.exceptionOrNull() is IllegalArgumentException)
+        for (host in listOf("http://10.1.20.7.invalid", "http://10.1.20.7:8000", "http://10.1.20.7@elsewhere.test",
+            "http://10.1.20.7/other/..", "http://10.1.20.8", "https://example.org", WebVpnPolicy.BASE)) {
+            val item = record(host, AccessRoute.CAMPUS)
+            assertNull(item.detailPath)
+            assertNull(item.cancelPath)
+        }
+        assertNull(record("http://10.1.20.7", AccessRoute.WEB_VPN).detailPath)
+    }
 }
