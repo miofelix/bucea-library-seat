@@ -2,6 +2,8 @@
 
 This plan covers the native client against the real campus service. A completed row needs the observed server result and native screen behavior; a synthetic test or a visible button does not establish that a live operation succeeded. Record outcomes, device/build and remaining server restrictions in `VALIDATION.md`.
 
+For off-campus access use the dedicated [WebVPN acceptance record](WEBVPN.md). Its live checks stop before submission. A user must review and confirm a real booking themselves.
+
 Use one connected Android device through adb and one active test run. Keep authenticated captures, UI hierarchies and screenshots in ignored `.private/` paths. Passwords, cookies, CSRF tokens, CAPTCHA proof tokens and password recovery data must not appear in console output, instrumentation arguments or committed files. Private screenshots can contain account labels; never capture revealed passwords.
 
 ## Function inventory and evidence
@@ -25,7 +27,7 @@ Use one connected Android device through adb and one active test run. Keep authe
 | Automatic extra verification | Obtain image challenge and submit locally computed coordinates | School returns proof for current account; bounded retries; no manual point selection |
 | Password change | Complete the controlled round trip below | Temporary password authenticates; original password restored and authenticates; vault contains original again |
 | Persistent logout | Logout, restart, refresh, then explicit login | Session removed; no automatic login until user requests it; explicit login succeeds |
-| Native architecture | Inspect installed APK manifest/assets and foreground activity | Only native activity/UI; no browser/WebView or bundled page/script assets |
+| Native architecture | Inspect installed APK manifest, assets and foreground activity | Native screens and no bundled page assets. Only WebVPN authentication may use the temporary school WebView. |
 | Layout/accessibility | Portrait/landscape, narrow width, larger font, keyboard, Back | All actions reachable, two-column cards align, dialogs scroll, confirmation remains visible, Back preserves sensible navigation |
 
 If the school forbids an operation because of location, time or reservation state, record its exact restriction and the state observed. Do not classify a hidden action as a successful transaction. For this run, the user explicitly deferred library-Wi-Fi sign-in and the dependent leave, resume, extend and finish sequence.
