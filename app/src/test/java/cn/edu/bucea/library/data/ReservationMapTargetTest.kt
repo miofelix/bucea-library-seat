@@ -79,6 +79,39 @@ class ReservationMapTargetTest {
         }
     }
 
+    @Test fun currentMapKeepsTheFloorWhenHistoryRepeatsItOnEitherConnection() = runTest {
+        for (route in AccessRoute.entries) {
+            val user = account.copy(route = route)
+            val fixture = currentMap()
+            val state = fixture.repository.loadReservation(user, target)
+            assertEquals("22", state.layout?.roomId)
+            assertEquals("901", state.focusSeatId)
+            assertEquals("056B", state.focusSeatLabel)
+            assertEquals("22", fixture.calls.single { it.encodedPath.endsWith("getSeatsByRoom") }.queryParameter("room"))
+            assertEquals(listOf("/map", "/mapBook/mapSummary", "/mapBook/getSeatsByRoom"), fixture.calls.map { it.encodedPath })
+        }
+    }
+
+    @Test fun collapsedFloorMustNotHideAnotherFloorOrAnAmbiguousRoom() = runTest {
+        val fixture = currentMap()
+        for (location in listOf("图书馆2层三层内环区056B号", "图书馆十二层内环区056B号", "图书馆二层内环区东侧056B号")) {
+            assertFailure("未找到预约区域") { fixture.repository.loadReservation(account, target.copy(location = location)) }
+        }
+        val duplicate = currentMap("二层内环区")
+        assertFailure("多个地图位置") { duplicate.repository.loadReservation(account, target) }
+        assertTrue((fixture.calls + duplicate.calls).none { it.encodedPath.endsWith("getSeatsByRoom") })
+    }
+
+    private fun currentMap(otherRoom: String = "三层内环区") = Fixture().apply {
+        responseOverride = { url -> when (url.encodedPath) {
+            "/map" -> "<div class='date-item' data-date='2030-01-16'>明天</div>"
+            "/mapBook/mapSummary" -> """[{"roomId":23,"roomName":"$otherRoom"},{"roomId":22,"roomName":"二层内环区"}]"""
+            "/mapBook/getSeatsByRoom" -> """<ul id="viewer"><li id="seat_901" style="left:40px;top:20px">
+                <a><i class="using"></i>056B</a></li></ul>"""
+            else -> error("Unexpected endpoint")
+        } }
+    }
+
     @Test fun malformedAndUnavailableDatesNeverFallBackToTheFirstAvailableDate() = runTest {
         for (date in listOf("", "明天", "2030-02-30", "2030-1-16")) {
             val fixture = Fixture()

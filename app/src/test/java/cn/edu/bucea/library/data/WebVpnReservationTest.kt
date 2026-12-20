@@ -53,6 +53,16 @@ class WebVpnReservationTest {
         assertFalse(WebVpnReview.from(selection.copy(start = LibraryOption("now", "现在"))).confirmedBy(listOf(active)))
     }
 
+    @Test fun repeatedHistoryFloorMatchesOnlyTheBookedMapRoom() {
+        val review = WebVpnReview.from(selection)
+        val duplicateFloor = active.copy(details = listOf("图书馆2层二层内环区038B号"))
+        assertTrue(review.confirmedBy(listOf(duplicateFloor)))
+        assertTrue(review.alreadyListed(listOf(duplicateFloor)))
+        for (room in listOf("图书馆2层三层内环区", "图书馆十二层内环区", "图书馆2层二层内环区东侧")) {
+            assertFalse(review.alreadyListed(listOf(active.copy(details = listOf("$room 038B号")))))
+        }
+    }
+
     @Test fun blockingADuplicateDoesNotRequireAnUnambiguousReceipt() {
         val review = WebVpnReview.from(selection)
         val repeated = listOf(active, active.copy(id = "two"))

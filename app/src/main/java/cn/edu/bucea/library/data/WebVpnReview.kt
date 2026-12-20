@@ -41,7 +41,7 @@ internal data class WebVpnReview(
         return places.any { line ->
             val location = seatNumber.replace(placeField.replaceFirst(line, ""), "")
                 .trim(' ', '，', ',', '、', '/', '-', '号')
-            location == room || location.endsWith("图书馆$room") ||
+            normalizedReservationRoom(location) == normalizedReservationRoom(room) || location.endsWith("图书馆$room") ||
                 listOf(" ", "，", ",", "、", "/").any { location.endsWith(it + room) }
         }
     }

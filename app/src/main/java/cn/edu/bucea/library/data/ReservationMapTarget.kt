@@ -93,10 +93,17 @@ private fun matchesReservationRoom(location: String, building: String, floor: St
         while (remainder.startsWith(floorName)) remainder = remainder.removePrefix(floorName)
         return remainder
     }
-    val locationRoom = if (buildingName.isNotEmpty()) location.removePrefix(buildingName) else location
-    val roomName = normalizedMapText(room).let { if (buildingName.isNotEmpty()) it.removePrefix(buildingName) else it }
+    val locationRoom = normalizedReservationRoom(location, buildingName)
+    val roomName = normalizedReservationRoom(room, buildingName)
     return roomName.isNotEmpty() && withoutFloor(locationRoom) == withoutFloor(roomName)
 }
+
+// The current map lists all floors together. History can prepend the floor to a room
+// that already includes it ("图书馆2层二层内环区"). Keep one copy for disambiguation.
+private val repeatedFloorPrefix = Regex("""^([0-9]+层)(?:\1)+""")
+
+internal fun normalizedReservationRoom(value: String, buildingName: String = "图书馆"): String =
+    normalizedMapText(value).removePrefix(buildingName).replaceFirst(repeatedFloorPrefix, "$1")
 
 private fun normalizedMapText(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFKC)
     .uppercase(Locale.ROOT).replace(Regex("[\\s\\u00a0，,、·:：]"), "")

@@ -149,6 +149,14 @@ fun LibraryHubScreen(
     var cancellingRecord by remember(state.section, state.currentStatus, state.currentReservation, onCancelRecord != null) { mutableStateOf<HubRecord?>(null) }
     var bookingFavorite by remember(state.section) { mutableStateOf<HubFavorite?>(null) }
     val maximumDialogHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.45f).coerceAtMost(360.dp)
+    fun locateAction(record: HubRecord): (() -> Unit)? = when {
+        state.section != HubSection.RESERVATIONS -> null
+        onLocateRecord != null -> ({ onLocateRecord(record) })
+        onLocateSeat != null -> reservationMapTarget(record.details, record.schedule)?.let { target ->
+            { onLocateSeat(target) }
+        }
+        else -> null
+    }
     LaunchedEffect(state.actions, state.favorites, state.records, state.currentReservation) {
         if (confirmingAction?.id?.let { id -> state.actions.none { it.id == id } } == true) confirmingAction = null
         if (removingFavorite?.id?.let { id -> state.favorites.none { it.id == id && it.local } } == true) removingFavorite = null
@@ -247,13 +255,7 @@ fun LibraryHubScreen(
                 items(group.records, key = { "record_${it.id}" }) { record ->
                     HubReservationTimelineEntry(record, !state.loading, { onOpenRecord(record) },
                         if (onCancelRecord != null && record.canCancel) ({ cancellingRecord = record }) else null,
-                        when {
-                            onLocateRecord != null -> ({ onLocateRecord(record) })
-                            onLocateSeat != null -> reservationMapTarget(record.details, record.schedule)?.let { target ->
-                                { onLocateSeat(target) }
-                            }
-                            else -> null
-                        })
+                        locateAction(record))
                 }
             }
         } else {
@@ -304,6 +306,14 @@ fun LibraryHubScreen(
                 Column(Modifier.fillMaxWidth().heightIn(max = maximumDialogHeight).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(LibrarySpacing.itemGap)) {
                     if (state.detailsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     hubRecordStatus(record)?.let { HubStatusPill(it, paletteStatus = it) }
+                    locateAction(record)?.let { locate ->
+                        OutlinedButton(onClick = locate, enabled = !state.loading && !state.detailsLoading,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                            Icon(Icons.Outlined.LocationOn, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("查看座位位置")
+                        }
+                    }
                     state.detailsError?.let { error ->
                         Text(error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp, lineHeight = 21.sp)
                         TextButton(onClick = { onOpenRecord(record) }, enabled = !state.loading && !state.detailsLoading, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -477,7 +487,8 @@ internal fun HubCurrentReservation(state: LibraryHubState, onRefresh: () -> Unit
     val requiresWifi = state.requiresLibraryWifi || state.currentStatus == "LOC_RESTRICT"
     val actions = if (onOpenDetails == null) currentReservationActions(state) else emptyList()
     val primaryAction = actions.firstOrNull { !it.destructive }
-    val mapTarget = if (state.currentStatus !in setOf("", "NO_RESERVATION")) reservationMapTarget(details) else null
+    val mapTarget = if (state.currentStatus !in setOf("", "NO_RESERVATION"))
+        reservationMapTarget(details, state.currentReservation?.schedule ?: ReservationSchedule()) else null
     val cancellableReservation = state.currentReservation?.takeIf { it.canCancel }
     LibraryCard(highlighted = true) {
         Column(Modifier.fillMaxWidth().semantics { contentDescription = "当前预约卡片" }, verticalArrangement = Arrangement.spacedBy(6.dp)) {

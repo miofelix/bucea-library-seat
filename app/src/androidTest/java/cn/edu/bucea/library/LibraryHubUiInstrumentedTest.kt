@@ -438,6 +438,27 @@ class LibraryHubUiInstrumentedTest {
         }
     }
 
+    @Test fun detailsLocateTheSelectedSeatEvenWhenCheckInNeedsLibraryWifi() {
+        val date = LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(1).toString()
+        val record = HubRecord("fixture-dialog", "明天的预约", "已预约",
+            listOf("图书馆2层二层内环区007D号"), canCancel = true,
+            schedule = ReservationSchedule(date, "09:00", "11:00"))
+        val state = mutableStateOf(LibraryHubState(currentStatus = "LOC_RESTRICT",
+            requiresLibraryWifi = true, records = listOf(record)))
+        val target = AtomicReference<ReservationMapTarget?>()
+        val submissions = AtomicInteger()
+        withHub(state, fontScale = 1.6f, onAction = { submissions.incrementAndGet() },
+            onCancelRecord = { submissions.incrementAndGet() }, onLocateSeat = { target.set(it) }) {
+            click(findWithScroll("Open the reservation on the timeline") { findText("查看详情") })
+            val locate = requireNode("Location must be visible in reservation details") { findText("查看座位位置") }
+            assertMinimumTouchHeight(locate)
+            click(locate)
+            waitFor("The location button must use this reservation") { target.get() != null }
+            assertEquals(ReservationMapTarget(date, "007D", record.details.single()), target.get())
+            assertEquals(0, submissions.get())
+        }
+    }
+
     @Test fun currentReservationShowsItsDetailsCompactlyAndPreservesActionsAtLargeTextSize() {
         val date = LocalDate.now(ZoneId.of("Asia/Shanghai"))
         val state = mutableStateOf(LibraryHubState(
