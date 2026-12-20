@@ -788,8 +788,10 @@ class LibraryHubUiInstrumentedTest {
             waitFor("The chosen end time must reach the native reservation sheet") {
                 reservation.value.selectedEnd == "600" && findDescription("关闭预约面板") != null
             }
-            instrumentation.waitForIdleSync()
-            click(requireNode("A favorite must still require the confirmation step") { findText("下一步") })
+            // The end-time picker is a separate modal window. Wait for the window transition
+            // to finish before activating the parent sheet, not just the application's looper.
+            automation.waitForIdle(300, 5_000)
+            click(requireNode("A favorite must still require the confirmation step") { findControl("下一步") })
             try {
                 waitFor("Reservation details must be confirmed before submission") { hasText("确认这次预约") }
             } catch (failure: AssertionError) {
