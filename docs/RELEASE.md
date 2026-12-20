@@ -71,4 +71,6 @@ R2 bucket 使用 `miofelix-software-releases`，下载域名为 `download.miofel
 
 每次发布检查 Actions 结果，并从固定公网地址核对清单版本、所有 APK 的大小与摘要。HEAD、ETag 和抽样 Range 不计为完整下载；GitHub 附件读回或 ADB 安装不计为新 R2 来源的真实 Android 更新事务。
 
+发布后同时核对官网和 GitHub Pages 镜像的首页、`release.json` 与五个下载地址。若构建归档和 R2 都正确，镜像仍显示旧版，可在提交验收记录后从最新的 `main` 运行 [网站部署工作流](../.github/workflows/pages.yml)，再复查两个公开地址。无需重新发布 APK。
+
 [UPDATE_VALIDATION.md](UPDATE_VALIDATION.md) 与各版本 ADB 文档保留当时实际验收，旧服务器部署记录属于已退役架构的历史快照，不再作为当前部署步骤。新架构需记录本次实际执行结果。

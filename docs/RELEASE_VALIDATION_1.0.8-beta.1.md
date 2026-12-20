@@ -48,4 +48,5 @@
 - [发布工作流](https://github.com/miofelix/bucea-library-seat/actions/runs/50614571458)的 `publish` 和 `website` 均成功。GitHub 七个附件的 SHA-256 与本地一致，下载的 `update.json` 和 `SHA256SUMS` 逐字节一致。
 - [Android 更新清单](https://download.miofelix.com/bucea-library-seat/updates/latest.json)与[官网元数据](https://download.miofelix.com/bucea-library-seat/releases/latest.json)的版本、发布 ID、测试版标记和五个文件的链接、大小、摘要及资产 ID 均匹配。测试版与正式版共用更新清单，旧版用户可以在「设置 → 应用更新」手动检查。
 - 五个公网 APK 均支持 HEAD 和首段 Range 请求。完整 GET 均返回 200，无重定向，逐一按本地 `SHA256SUMS` 校验通过。
-- [官网](https://library.miofelix.com/)与 [Cloudflare Pages](https://bucea-library-seat-website.pages.dev/) 显示 1.0.8 测试版，五个下载链接均与 R2 元数据相符。GitHub Pages 工作流的归档中首页和下载元数据也与官网一致，镜像在部署后首次读取仍显示上一版。
+- [官网](https://library.miofelix.com/)、[Cloudflare Pages](https://bucea-library-seat-website.pages.dev/) 和 [GitHub Pages 镜像](https://miofelix.github.io/bucea-library-seat/) 均显示 1.0.8 测试版。三站首页和 `release.json` 分别逐字节一致，五个下载链接均与 R2 元数据相符，开源许可页可以打开。
+- 首轮部署后，GitHub Pages 的归档已经是 1.0.8，公网仍显示 1.0.7。推送代码与发布测试版的两次部署使用了同一提交。提交验收记录后，从 `7705d35` [重新部署网站](https://github.com/miofelix/bucea-library-seat/actions/runs/50615106403)，直接访问镜像首页和下载元数据复核通过。期间没有修改发布标签、安装包或更新清单。
