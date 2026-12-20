@@ -166,6 +166,35 @@ class AccountSessionInstrumentedTest {
         }
     }
 
+    @Test fun sharedEditorPassesTheSelectedStudentsCredentialsToTheRightLoginBeforeSaving() = runBlocking<Unit> {
+        withContext(Dispatchers.Main) {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val store = AccountStore(context)
+            val other = store.save("209999990072", "library-secret", "乙")
+            store.route = AccessRoute.WEB_VPN
+            val active = store.prepareVpn("209999990073", "", "甲").also(store::saveVpn)
+            store.setSignedOut(active.id, true)
+            val lifecycle = ViewModelStore()
+            val vm = MainViewModel(app, store).also { lifecycle.put("edit-another-account", it) }
+            try {
+                vm.saveCredentials(other.username, "school-secret", "乙", rememberPassword = true)
+                val request = requireNotNull(vm.vpnSignIn.value)
+                assertEquals(other.id, request.account.id)
+                assertEquals(other.username, request.account.vpn?.username)
+                assertEquals("school-secret", request.account.vpn?.password)
+                assertEquals("library-secret", request.account.password)
+                assertEquals(active.id, store.activeAccountId)
+                vm.cancelVpnSignIn(request)
+                val unchanged = store.accounts().single { it.id == other.id }
+                assertNull(unchanged.vpn)
+                assertEquals("library-secret", unchanged.password)
+                assertEquals(active.id, store.activeAccountId)
+            } finally {
+                lifecycle.clear()
+            }
+        }
+    }
+
     @Test fun webVpnLoginFailuresAndDeletionNeverSelectAnotherStudent() = runBlocking<Unit> {
         withContext(Dispatchers.Main) {
             val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application

@@ -586,7 +586,7 @@ private fun LibraryWifiGuidance(loading: Boolean, stackActions: Boolean, onRefre
                 Text("签到需连接图书馆 Wi-Fi", color = amber, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 22.sp,
                     modifier = Modifier.weight(1f))
             }
-            Text("到馆后连接图书馆内部 Wi-Fi，再刷新预约状态。", color = amber, fontSize = 12.sp, lineHeight = 20.sp)
+            Text("到馆后连接图书馆内部 Wi-Fi，选择校园网直连并刷新预约状态。", color = amber, fontSize = 12.sp, lineHeight = 20.sp)
             if (stackActions) {
                 Column(Modifier.fillMaxWidth()) {
                     TextButton(onClick = settingsAction, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

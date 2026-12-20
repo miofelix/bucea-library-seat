@@ -5,7 +5,12 @@ import cn.edu.bucea.library.data.AccessRoute
 data class AccountSummary(
     val id: String, val username: String, val label: String,
     val hasWebVpn: Boolean = false, val hasLibraryPassword: Boolean = true,
-)
+) {
+    internal fun configuredFor(route: AccessRoute) = when (route) {
+        AccessRoute.CAMPUS -> hasLibraryPassword
+        AccessRoute.WEB_VPN -> hasWebVpn
+    }
+}
 
 enum class CampusAccess { UNKNOWN, CHECKING, REACHABLE, UNREACHABLE }
 
@@ -39,12 +44,10 @@ data class LibraryUiState(
     val canChooseRoute get() = loginPrompt == null &&
         (!busy || (!viaVpn && !authenticated && campusAccess == CampusAccess.CHECKING))
     val connected get() = if (viaVpn) authenticated else campusAccess == CampusAccess.REACHABLE
+    val loginAvailable get() = viaVpn || connected
 
     internal fun needsCredentials(destination: AccessRoute): Boolean {
         val current = activeAccount ?: return accounts.isEmpty()
-        return when (destination) {
-            AccessRoute.CAMPUS -> !current.hasLibraryPassword
-            AccessRoute.WEB_VPN -> !current.hasWebVpn
-        }
+        return !current.configuredFor(destination)
     }
 }

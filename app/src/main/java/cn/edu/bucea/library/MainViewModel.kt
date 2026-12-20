@@ -185,12 +185,13 @@ class MainViewModel internal constructor(application: Application, private val s
         val destination = current.loginPrompt ?: return
         if (current.busy || pendingVpn.value != null || current.activeAccount?.username?.let { it != username } == true) return
         if (destination != current.route) switchRoute(destination) else dismissLogin()
-        if (destination == AccessRoute.WEB_VPN) loginVpn(username, password, label, rememberPassword)
-        else saveAccount(username, password, label)
+        saveCredentials(username, password, label, rememberPassword)
     }
 
-    fun loginVpn(username: String, password: String, label: String, rememberPassword: Boolean) {
-        if (!state.value.viaVpn || state.value.busy) return
+    fun saveCredentials(username: String, password: String, label: String, rememberPassword: Boolean) {
+        val current = state.value
+        if (current.busy || current.loginPrompt != null || pendingVpn.value != null || current.route != store.route) return
+        if (!current.viaVpn) return saveAccount(username, password, label)
         try {
             val account = store.prepareVpn(username.trim(), password, label.trim())
             beginVpnSignIn(account, newBinding = true, rememberPassword = rememberPassword)
@@ -245,7 +246,7 @@ class MainViewModel internal constructor(application: Application, private val s
     }
 
     private fun acceptVpn(overview: LibraryOverview) {
-        mutableState.update { it.copy(authenticated = true, status = "已通过 WebVPN 登录图书馆", overview = overview,
+        mutableState.update { it.copy(authenticated = true, status = "已登录，登录状态已保存", overview = overview,
             overviewStale = false, loginPrompt = null, vpnExpired = false, campusAccess = CampusAccess.UNKNOWN) }
     }
 
@@ -287,7 +288,7 @@ class MainViewModel internal constructor(application: Application, private val s
         }
     }
 
-    fun saveAccount(username: String, password: String, label: String) {
+    private fun saveAccount(username: String, password: String, label: String) {
         try {
             operation?.cancel()
             val old = store.accounts().firstOrNull { it.username == username.trim() }

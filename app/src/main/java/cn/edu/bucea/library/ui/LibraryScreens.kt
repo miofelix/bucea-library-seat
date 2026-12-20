@@ -289,9 +289,9 @@ private fun SessionCard(state: LibraryUiState, onLogin: () -> Unit, onAccounts: 
                 color = Ink, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             if (onRoute != null) AccessRouteMenu(state.route, state.canChooseRoute, onRoute = onRoute)
         }
-        if (state.viaVpn || state.connected) Text(state.status, style = MaterialTheme.typography.bodySmall, color = Muted)
+        if (state.loginAvailable) Text(state.status, style = MaterialTheme.typography.bodySmall, color = Muted)
         Button(onClick = if (chooseAccount) onAccounts else onLogin,
-            enabled = !state.busy && (account == null || state.viaVpn || state.connected),
+            enabled = !state.busy && (account == null || state.loginAvailable),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
             if (state.busy) {
                 CircularProgressIndicator(Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
@@ -309,16 +309,15 @@ private fun SessionCard(state: LibraryUiState, onLogin: () -> Unit, onAccounts: 
 }
 
 @Composable
-internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (String, String, String) -> Unit,
+internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (String, String, String, Boolean) -> Unit,
     onSelect: (String) -> Unit, onDelete: (String) -> Unit, onLogin: () -> Unit,
     onChangePassword: () -> Unit, onLogout: () -> Unit, onCheckCampus: () -> Unit,
     onRename: (String, String) -> Unit, message: String? = null,
-    onRoute: ((AccessRoute) -> Unit)? = null,
-    onVpnLogin: ((String, String, String, Boolean) -> Unit)? = null) {
+    onRoute: ((AccessRoute) -> Unit)? = null) {
     var editingAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<AccountSummary?>(null) }
-    val active = state.accounts.firstOrNull { it.id == state.activeAccountId }
+    val active = state.activeAccount
     val editing = state.accounts.firstOrNull { it.id == editingAccountId }
     LaunchedEffect(editingAccountId, state.accounts) {
         if (editingAccountId != null && editing == null) showEditor = false
@@ -330,7 +329,8 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
             if (onRoute != null) AccessRouteMenu(state.route, state.canChooseRoute, onRoute = onRoute)
         })
         CampusAccessNotice(state, onCheckCampus, onRoute)
-        if (state.viaVpn && (state.authenticated || active == null)) Text(state.status, color = Muted, style = MaterialTheme.typography.bodySmall)
+        if (state.loginAvailable && (state.authenticated || active == null))
+            Text(state.status, color = Muted, style = MaterialTheme.typography.bodySmall)
         if (active != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Avatar(active.label.ifBlank { active.username }, 52)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -340,10 +340,10 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
         }
         LibrarySectionTitle("已保存的账号", actionLabel = "添加", onAction = { editingAccountId = null; showEditor = true }, actionEnabled = !state.busy)
         if (state.accounts.isEmpty()) LibraryEmptyState("添加第一个账号",
-            if (state.viaVpn) "使用学号和学校统一认证密码登录。" else "保存图书馆账号，连接校园网后自动登录。", icon = Icons.Outlined.Person)
+            "选择连接方式后，用学号登录。", icon = Icons.Outlined.Person)
         state.accounts.forEach { account ->
             AccountCard(account, selected = account.id == state.activeAccountId, busy = state.busy,
-                viaVpn = state.viaVpn,
+                configured = account.configuredFor(state.route),
                 onSelect = { onSelect(account.id) }, onEdit = { editingAccountId = account.id; showEditor = true },
                 onDelete = { deleting = account })
         }
@@ -352,10 +352,8 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
             Icon(Icons.Outlined.Add, null, Modifier.size(19.dp)); Spacer(Modifier.width(8.dp)); Text("添加账号")
         }
         if (state.authenticated) SettingsGroup {
-            if (!state.viaVpn) {
-                SettingsEntry(Icons.Outlined.Password, "修改图书馆密码", "当前版本暂不支持", onClick = onChangePassword, enabled = !state.busy)
-                HorizontalDivider(color = Line)
-            }
+            SettingsEntry(Icons.Outlined.Password, "修改图书馆密码", "当前版本暂不支持", onClick = onChangePassword, enabled = !state.busy)
+            HorizontalDivider(color = Line)
             SettingsEntry(Icons.Outlined.Logout, "退出登录", "账号仍会保存在本机", onClick = onLogout, enabled = !state.busy)
         } else if (active != null) SessionCard(state, onLogin, onAccounts = {})
         message?.let { Text(it, color = Accent, style = MaterialTheme.typography.bodySmall) }
@@ -368,8 +366,7 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
         val rename = { id: String, label: String -> onRename(id, label); showEditor = false }
         AccountEditor(editing, state.route, state.busy, { showEditor = false }, onRename = rename) { username, password, label, remember ->
             showEditor = false
-            if (state.viaVpn) onVpnLogin?.invoke(username, password, label, remember)
-            else onSave(username, password, label)
+            onSave(username, password, label, remember)
         }
     }
     deleting?.let { account -> BusinessAlertDialog(onDismissRequest = { deleting = null },
@@ -381,7 +378,7 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
 }
 
 @Composable
-private fun AccountCard(account: AccountSummary, selected: Boolean, busy: Boolean, viaVpn: Boolean, onSelect: () -> Unit,
+private fun AccountCard(account: AccountSummary, selected: Boolean, busy: Boolean, configured: Boolean, onSelect: () -> Unit,
     onEdit: () -> Unit, onDelete: () -> Unit) {
     val largeText = LocalConfiguration.current.fontScale > 1.25f
     Surface(onClick = onSelect, enabled = !busy, modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
@@ -397,8 +394,7 @@ private fun AccountCard(account: AccountSummary, selected: Boolean, busy: Boolea
                         Text(account.label.ifBlank { "图书馆账号" }, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                             maxLines = if (separateActions) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                         Text(account.username, color = Muted, fontSize = 12.sp)
-                        if (viaVpn && !account.hasWebVpn) Text("尚未登录 WebVPN", color = Muted, fontSize = 12.sp)
-                        if (!viaVpn && !account.hasLibraryPassword) Text("编辑以补填图书馆密码", color = Muted, fontSize = 12.sp)
+                        if (!configured) Text("点按补充登录信息", color = Muted, fontSize = 12.sp)
                     }
                     if (!separateActions) {
                         IconButton(onClick = onEdit, enabled = !busy, modifier = Modifier.size(48.dp)) {
@@ -554,9 +550,9 @@ internal fun SettingsScreen(state: LibraryUiState, modifier: Modifier, onAutoLog
         Column {
             LibrarySectionTitle("登录偏好")
             SettingsGroup {
-                PreferenceRow("自动恢复登录", if (state.viaVpn) "会话过期时，使用已保存的统一认证密码登录" else "下次打开时恢复会话", state.autoLogin, onAutoLogin)
+                PreferenceRow("自动恢复登录", "恢复会话，过期后尝试用已保存的密码登录", state.autoLogin, onAutoLogin)
                 HorizontalDivider(color = Line)
-                PreferenceRow("失败时自动切换账号", if (state.viaVpn) "WebVPN 仅支持手动换号" else "使用下一个已保存账号",
+                PreferenceRow("失败时自动切换账号", "仅校园网直连可尝试下一个已保存账号",
                     state.autoSwitch && !state.viaVpn, onAutoSwitch, enabled = !state.viaVpn)
             }
         }
@@ -661,7 +657,7 @@ internal fun CommunityGroupEntry(
 
 @Composable
 private fun CampusAccessNotice(state: LibraryUiState, onCheckCampus: () -> Unit, onRoute: ((AccessRoute) -> Unit)?) {
-    if (state.viaVpn || state.connected) return
+    if (state.loginAvailable) return
     val context = LocalContext.current
     val unavailable = state.campusAccess == CampusAccess.UNREACHABLE
     val checking = state.campusAccess == CampusAccess.CHECKING

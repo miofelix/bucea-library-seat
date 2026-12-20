@@ -358,9 +358,8 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
                         verifySearch, onOpenReservations = openReservations))
                 else FeatureLoginPrompt(state, Modifier.padding(padding), viewModel::login, viewModel::refresh, onRoute) { tab = 3 }
                 tab == 3 -> AccountsScreen(state.copy(busy = state.busy || seatState.reservationBusy || mutating || accountState.busy),
-                    Modifier.padding(padding), viewModel::saveAccount, viewModel::selectAccount, viewModel::deleteAccount, viewModel::login,
-                    onRename = viewModel::renameAccount,
-                    onRoute = onRoute, onVpnLogin = viewModel::loginVpn,
+                    Modifier.padding(padding), viewModel::saveCredentials, viewModel::selectAccount, viewModel::deleteAccount, viewModel::login,
+                    onRename = viewModel::renameAccount, onRoute = onRoute,
                     onChangePassword = {
                         accountMessage = "修改密码当前未实现"
                         Toast.makeText(context, "修改密码当前未实现", Toast.LENGTH_SHORT).show()

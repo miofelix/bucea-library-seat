@@ -87,9 +87,9 @@ class WhitespaceUiInstrumentedTest {
         val state = accountState().copy(route = AccessRoute.WEB_VPN, accounts = emptyList(),
             activeAccountId = null, authenticated = false)
         withFixture("vpn-single-identity", content = {
-            AccountsScreen(state, Modifier, onSave = { _, _, _ -> error("Unexpected campus save") }, onSelect = {},
+            AccountsScreen(state, Modifier, onSelect = {},
                 onDelete = {}, onLogin = {}, onChangePassword = {}, onLogout = {}, onCheckCampus = {},
-                onRename = { _, _ -> }, onRoute = {}, onVpnLogin = { username, password, _, remember ->
+                onRename = { _, _ -> }, onRoute = {}, onSave = { username, password, _, remember ->
                     if (password == "synthetic-password" && !remember) saved.set(username)
                 })
         }) {
@@ -107,14 +107,14 @@ class WhitespaceUiInstrumentedTest {
         }
     }
 
-    @Test fun editingOneBindingUsesTheCorrectStudentAndNeverCallsTheLibraryPasswordEditor() {
+    @Test fun editingOneBindingKeepsOnlyTheChosenStudentNumber() {
         val student = AtomicReference<String>()
         val state = accountState().copy(route = AccessRoute.WEB_VPN,
             accounts = listOf(primaryAccount, secondaryAccount.copy(hasWebVpn = true)))
         withFixture("vpn-accounts", content = {
-            AccountsScreen(state, Modifier, onSave = { _, _, _ -> error("Unexpected campus save") }, onSelect = {},
+            AccountsScreen(state, Modifier, onSelect = {},
                 onDelete = {}, onLogin = {}, onChangePassword = {}, onLogout = {}, onCheckCampus = {},
-                onRename = { _, _ -> }, onRoute = {}, onVpnLogin = { id, password, _, remember ->
+                onRename = { _, _ -> }, onRoute = {}, onSave = { id, password, _, remember ->
                     if (password.isEmpty() && !remember) student.set(id)
                 })
         }) {
@@ -404,7 +404,7 @@ class WhitespaceUiInstrumentedTest {
             AccountsScreen(
                 state = state.value,
                 modifier = Modifier,
-                onSave = { _, _, _ -> callbacks.saves.incrementAndGet() },
+                onSave = { _, _, _, _ -> callbacks.saves.incrementAndGet() },
                 onSelect = { callbacks.selections.incrementAndGet() },
                 onDelete = { callbacks.deletes.incrementAndGet() },
                 onLogin = {}, onChangePassword = {}, onLogout = {}, onCheckCampus = {},
