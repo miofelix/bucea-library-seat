@@ -452,6 +452,17 @@ class LibraryFeatureViewModel internal constructor(
                 require(freshStarts.options.any { it.value == start.value } && freshEnds.options.any { it.value == end.value }) {
                     "该时段已不可预约，请重新选择座位或时间"
                 }
+                val review = if (viaVpn) WebVpnReview.from(selection) else null
+                if (review != null) {
+                    searchState.update { it.copy(status = "正在核对已有预约…") }
+                    val history = functions.history(current)
+                    if (review.confirmedBy(history.items)) {
+                        feedbackEvents.trySend("我的预约已有相同记录，本次未重复提交")
+                        searchState.update { it.copy(selectedSeat = null, status = null) }
+                        openReview.value = true
+                        return@launch
+                    }
+                }
                 val prepared = functions.prepareReservation(current, selection).let { form ->
                     val proof = verificationProof?.takeIf { it.accountId == current.id && System.currentTimeMillis() - it.validatedAt in 0..120_000 }
                     if (proof != null) form.copy(verificationAuthId = proof.authId) else form
@@ -459,7 +470,6 @@ class LibraryFeatureViewModel internal constructor(
                 if (prepared.verificationRequired && prepared.verificationAuthId == null) {
                     searchState.update { it.copy(verificationRequired = true, status = "正在自动处理学校图片验证") }; return@launch
                 }
-                val review = if (viaVpn) WebVpnReview.from(selection) else null
                 val result = functions.reserve(current, prepared) {
                     if (review != null) {
                         WebVpnSessions.active(current)
@@ -479,7 +489,8 @@ class LibraryFeatureViewModel internal constructor(
                     accounts.clearVpnReview(current.id)
                 }
                 searchState.update { it.copy(selectedSeat = if (result.success) null else it.selectedSeat, status = result.message,
-                    reservationOutcomeUncertain = result.outcomeUncertain) }
+                    reservationOutcomeUncertain = if (viaVpn) result.outcomeUncertain
+                        else !result.success && result.message.contains("确认结果")) }
                 feedbackEvents.trySend(if (result.success) "预约成功" else result.message)
                 refreshHub()
             } catch (e: CancellationException) { throw e }
@@ -492,8 +503,12 @@ class LibraryFeatureViewModel internal constructor(
                         return@launch
                     }
                 }
-                val message = repository.userMessage(e) + if (submitted) "；请在我的预约中确认结果，再决定是否重试" else ""
-                searchState.update { it.copy(error = message, reservationOutcomeUncertain = submitted) }
+                val message = when {
+                    submitted -> repository.userMessage(e) + "。请在我的预约中确认结果，再决定是否重试"
+                    viaVpn -> "未提交预约。" + repository.userMessage(e)
+                    else -> repository.userMessage(e)
+                }
+                searchState.update { it.copy(status = null, error = message, reservationOutcomeUncertain = submitted) }
                 feedbackEvents.trySend(message)
             }
             finally { if (coroutineContext[Job]?.isActive == true) searchState.update { it.copy(reservationBusy = false) } }

@@ -194,6 +194,10 @@ class AccountSessionInstrumentedTest {
 
     @Test fun vpnLoginPageAfterPostLeadsOnlyToHistory() = runBookingFixture("expired")
 
+    @Test fun vpnDuplicateHistoryPreventsASecondSubmission() = runBookingFixture("already")
+
+    @Test fun vpnUnknownHistoryFormatPreventsBookingButRetainsTheChoice() = runBookingFixture("unknown-history")
+
     @Test fun anExplicitRefusalDoesNotGetReportedAsAnUncertainOrSuccessfulBooking() =
         runBookingFixture("refused")
 
@@ -224,7 +228,8 @@ class AccountSessionInstrumentedTest {
                     }
                     "/history" -> {
                         historyReads++
-                        if (scenario != "renew") """<div class="myReserveList"></div>"""
+                        if (scenario == "unknown-history") """<div class="myReserveList"><article>不同的记录格式</article></div>"""
+                        else if (scenario != "already" && (scenario != "renew" || posts == 0)) """<div class="myReserveList"></div>"""
                         else """<div class="myReserveList"><dl><dt>$date</dt>
                            <dd>时间：10:00 - 11:00</dd><dd>位置：二层内环区 038B号座位</dd>
                            <dd><span class="normal">待签到</span></dd></dl></div>"""
@@ -260,6 +265,19 @@ class AccountSessionInstrumentedTest {
                 select()
                 assertEquals(0, posts)
                 vm.confirmReservation()
+                if (scenario == "already" || scenario == "unknown-history") {
+                    assertEquals(0, posts)
+                    assertNull(store.vpnReview(account.id))
+                    assertEquals(1, historyReads)
+                    if (scenario == "already") {
+                        assertTrue(vm.reviewRequested.value)
+                        assertNull(vm.search.value.selectedSeat)
+                    } else {
+                        assertTrue(vm.search.value.error.orEmpty().contains("未提交预约"))
+                        assertEquals("123", vm.search.value.selectedSeat?.id)
+                    }
+                    return@withContext
+                }
                 if (scenario == "refused") {
                     assertEquals(1, posts)
                     assertFalse(vm.reviewRequested.value)
@@ -293,8 +311,9 @@ class AccountSessionInstrumentedTest {
                 vm = viewModel()
                 assertTrue(vm.reviewRequested.value)
                 vm.reviewOpened()
+                val previousReads = historyReads
                 vm.refreshHub()
-                assertEquals(1, historyReads)
+                assertEquals(previousReads + 1, historyReads)
                 assertTrue(vm.hub.value.actions.isEmpty())
                 if (scenario == "renew") {
                     assertTrue(vm.hub.value.reviewMessage.orEmpty().contains("核对成功"))

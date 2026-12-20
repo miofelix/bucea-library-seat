@@ -88,7 +88,21 @@ class LibraryFunctionsRepository(
         parseTimes(request(account, path("/apiExtend/getEndTime", "seat" to seatId, "date" to onDate, "start" to start)))
 
     suspend fun history(account: SavedAccount, offset: Int? = null): ReservationHistory {
-        if (offset == null) return parseHistory(authenticatedPage(account, "/history?type=SEAT"), route = account.route)
+        if (offset == null) {
+            val document = authenticatedPage(account, "/history?type=SEAT")
+            val history = parseHistory(document, route = account.route)
+            if (account.route == AccessRoute.WEB_VPN && history.items.isEmpty()) {
+                // Unknown markup cannot establish that a previous request did not create a booking.
+                val list = document.selectFirst(".myReserveList, #myReserveList")?.clone()
+                list?.select("#moreBlock, script, style")?.remove()
+                val text = list?.text()?.trim().orEmpty()
+                if (list == null || (text.isNotEmpty() && listOf("暂无预约", "没有预约", "暂无记录", "暂无数据", "没有记录")
+                        .none { it in text })) {
+                    throw LoginFailure(FailureKind.PROTOCOL, "无法识别我的预约，请稍后刷新或切回校园网直连")
+                }
+            }
+            return history
+        }
         val json = json(request(account, path("/user/viewMoreHistory", "type" to "SEAT", "offset" to offset.toString())))
         return parseHistory(LibraryHtml.parse(json.optString("resStr")), route = account.route).copy(
             nextOffset = json.optInt("offset", -1).takeIf { it >= 0 && json.optInt("resNum") > 0 },
