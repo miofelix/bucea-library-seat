@@ -1,7 +1,7 @@
 package cn.edu.bucea.library.data
 
 /** One foreground authentication. No password or verification code is put in saved UI state. */
-internal class WebVpnSignIn(val account: SavedAccount, val newBinding: Boolean) {
+internal class WebVpnSignIn(val account: SavedAccount, val newBinding: Boolean, val rememberPassword: Boolean = true) {
     // A configuration change must not issue a second automatic login.
     var attempted = false
     var selectedSso = false
@@ -11,7 +11,7 @@ internal class WebVpnSignIn(val account: SavedAccount, val newBinding: Boolean) 
     // replacement out of the school's form, or keep an unverified password for future logins.
     fun accountToVerify(): SavedAccount {
         val vpn = account.vpn ?: return account
-        return if (newBinding && manualSso) account.copy(vpn = vpn.copy(password = "")) else account
+        return if (newBinding && (manualSso || !rememberPassword)) account.copy(vpn = vpn.copy(password = "")) else account
     }
 }
 

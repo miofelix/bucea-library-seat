@@ -8,21 +8,35 @@ import android.system.Os
 import android.system.OsConstants
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.webkit.WebView
+import androidx.activity.compose.setContent
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.edu.bucea.library.data.*
 import cn.edu.bucea.library.data.models.ReservationSelection
 import cn.edu.bucea.library.ocr.DdddOcr
+import cn.edu.bucea.library.ui.LibraryTheme
+import cn.edu.bucea.library.ui.NativeReservationDialog
+import cn.edu.bucea.library.ui.NativeSeat
+import cn.edu.bucea.library.ui.SeatSearchState
+import cn.edu.bucea.library.ui.SeatSelectionScreen
 import cn.edu.bucea.library.ui.VpnAuthStep
 import cn.edu.bucea.library.ui.WebVpnAuthBrowser
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -44,6 +58,15 @@ class LiveWebVpnReadOnlyTest {
             InstrumentationRegistry.getArguments().getString(name) == "true")
     }
 
+    private fun readOnce(): WebVpnCredentials {
+        val pipe = File(context.cacheDir, "vpn-test-input")
+        check(OsConstants.S_ISFIFO(Os.lstat(pipe.path).st_mode)) { "Expected a private test input pipe" }
+        return pipe.bufferedReader().use {
+            check(pipe.delete())
+            WebVpnCredentials(requireNotNull(it.readLine()), requireNotNull(it.readLine()))
+        }
+    }
+
     @Test fun opensOfficialPortal() = runBlocking {
         requireOptIn("live_vpn_portal")
         val manual = SavedAccount("test", "0000", "", "", WebVpnCredentials("0000", ""), AccessRoute.WEB_VPN)
@@ -60,12 +83,7 @@ class LiveWebVpnReadOnlyTest {
             }
         })
         try {
-            val pipe = File(context.cacheDir, "vpn-test-input")
-            check(OsConstants.S_ISFIFO(Os.lstat(pipe.path).st_mode)) { "Expected a private test input pipe" }
-            val credentials = pipe.bufferedReader().use {
-                WebVpnCredentials(requireNotNull(it.readLine()), requireNotNull(it.readLine()))
-            }
-            check(pipe.delete())
+            val credentials = readOnce()
             vault.route = AccessRoute.WEB_VPN
             // The actual password is only used by this foreground login, never persisted by this test.
             val account = vault.prepareVpn(credentials.username, credentials.username, "", "只读验证")
@@ -102,6 +120,136 @@ class LiveWebVpnReadOnlyTest {
             WebVpnSessions.release()
             context.deleteSharedPreferences(filename)
         }
+    }
+
+    /** End-to-end Compose handoff. Runs only in an unused sandbox and selects no mutation control. */
+    @Test fun nativeAppSignsInOpensLayoutReadsTimesAndRestoresWithoutAPassword() = runBlocking<Unit> {
+        requireOptIn("live_vpn_app")
+        val store = AccountStore(context)
+        assumeTrue("Use a fresh sandbox without personal accounts", store.accounts().isEmpty() && store.activeAccountId == null)
+        val previousRoute = store.route
+        val fixtureLabel = "只读验证-" + UUID.randomUUID().toString().take(8)
+        var activity: MainActivity? = null
+        fun launchApp(): MainActivity {
+            val next = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+            instrumentation.runOnMainSync { next.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+            activity = next
+            return next
+        }
+        fun finishApp() {
+            instrumentation.runOnMainSync { activity?.finish() }
+            instrumentation.waitForIdleSync()
+            activity = null
+        }
+        try {
+            val current = launchApp()
+            val login = readOnce()
+            val main = withContext(Dispatchers.Main) { ViewModelProvider(current)[MainViewModel::class.java] }
+            val map = withContext(Dispatchers.Main) { ViewModelProvider(current)[NativeMapViewModel::class.java] }
+            val features = withContext(Dispatchers.Main) { ViewModelProvider(current)[LibraryFeatureViewModel::class.java] }
+            withTimeout(25_000) { main.state.first { it.canChooseRoute } }
+            withContext(Dispatchers.Main) {
+                main.setRoute(AccessRoute.WEB_VPN)
+                main.bindVpn(login.username, login.username, login.password, fixtureLabel, rememberPassword = false)
+            }
+            val signedIn = withTimeout(60_000) {
+                main.state.first { it.authenticated || (!it.busy && main.vpnSignIn.value == null) }
+            }
+            assertTrue("Official authentication did not complete", signedIn.authenticated && signedIn.viaVpn)
+            val stored = store.accounts().single()
+            assertTrue("Unexpected identity or saved password", stored.username == login.username &&
+                stored.vpn?.password == "" && stored.password.isEmpty())
+            val first = withTimeout(40_000) { map.mapState.first { !it.loading && (it.rooms.isNotEmpty() || it.error != null) } }
+            check(first.rooms.isNotEmpty()) { "Map did not supply any rooms" }
+            val day = first.options.dates.last().value
+            if (first.filters["onDate"] != day) withContext(Dispatchers.Main) { map.onFilter("onDate", day) }
+            val rooms = withTimeout(25_000) { map.mapState.first { !it.loading && it.filters["onDate"] == day && it.rooms.isNotEmpty() } }
+            withContext(Dispatchers.Main) { map.loadRoom(rooms.rooms.first().id) }
+            val grid = withTimeout(25_000) { map.mapState.first { !it.loading && it.layout != null } }.layout!!
+            val seat = grid.cells.firstNotNullOf { it.seat?.takeIf { seat -> seat.available && !it.localOnly } }
+            withContext(Dispatchers.Main) { features.selectMappedSeat(seat, day) }
+            val times = withTimeout(25_000) { features.search.first { !it.reservationBusy && it.selectedSeat != null } }
+            val start = times.startOptions.first { it.value.toIntOrNull() != null }
+            withContext(Dispatchers.Main) { features.selectStart(start.value) }
+            val ends = withTimeout(25_000) { features.search.first { !it.reservationBusy && it.endOptions.isNotEmpty() } }
+            withContext(Dispatchers.Main) {
+                features.selectEnd(ends.endOptions.first { (it.value.toIntOrNull() ?: -1) > start.value.toInt() }.value)
+            }
+            visible("选择可用时段")
+            assertTrue("Native time picker is incomplete", features.search.value.selectedEnd != null)
+            // No call to confirmReservation and no interaction with any submit button.
+            withContext(Dispatchers.Main) { features.dismissReservation() }
+            val mine = visible("我的")
+            var parent: AccessibilityNodeInfo? = mine
+            while (parent != null && !parent.isClickable) parent = parent.parent
+            check(parent?.packageName?.toString() == context.packageName && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            visible("我的预约")
+            val hub = withTimeout(25_000) { features.hub.first { !it.loading && (it.notice != null || it.records.isNotEmpty() || it.error != null) } }
+            assertTrue("Native WebVPN history did not load safely", hub.error == null && hub.actions.isEmpty() && hub.records.none { it.canCancel })
+            assertNull(store.vpnReview(stored.id))
+            finishApp()
+            WebVpnSessions.release()
+            val fresh = launchApp()
+            val restored = withContext(Dispatchers.Main) { ViewModelProvider(fresh)[MainViewModel::class.java] }
+            val reopened = withTimeout(35_000) { restored.state.first { it.authenticated } }
+            assertTrue("An encrypted session must restore the same account", reopened.viaVpn &&
+                reopened.activeAccountId == stored.id && restored.vpnSignIn.value == null)
+            visible("布局选座")
+        } finally {
+            finishApp()
+            WebVpnSessions.release()
+            store.accounts().singleOrNull { it.label == fixtureLabel }?.let { store.delete(it.id) }
+            if (store.accounts().isEmpty()) store.route = previousRoute
+        }
+    }
+
+    @Test fun findsTimeSheetAndDestinationInSecureComposeWindows() = runBlocking<Unit> {
+        assumeTrue(context.packageName == "cn.edu.bucea.library.sandbox" && AccountStore(context).accounts().isEmpty())
+        val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
+        val open = mutableStateOf(true)
+        try {
+            instrumentation.runOnMainSync {
+                activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                activity.setContent {
+                    LibraryTheme(AppThemeColor.BUCEA_PURPLE) {
+                        SeatSelectionScreen(true, {}, {}, viaVpn = true, searchContent = {}, layoutContent = {
+                            TextButton(onClick = {}) { Text("我的") }
+                            if (open.value) NativeReservationDialog(SeatSearchState(),
+                                NativeSeat("123", "013", "测试区域"), {}, {}, { error("No submission") }, {}, {}, {})
+                        })
+                    }
+                }
+            }
+            visible("选择可用时段")
+            instrumentation.runOnMainSync { open.value = false }
+            visible("我的")
+            visible("布局选座")
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
+    private suspend fun visible(label: String): AccessibilityNodeInfo {
+        val automation = instrumentation.uiAutomation
+        // Compose uses virtual nodes. Android's findAccessibilityNodeInfosByText does not reliably
+        // traverse them. Inspect only this test app, never log the window or account text.
+        fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            if (node.packageName?.toString() != context.packageName) return null
+            if (node.isVisibleToUser && node.text?.toString()?.lines()?.any { it.trim() == label } == true) return node
+            for (index in 0 until node.childCount) node.getChild(index)?.let { find(it) }?.let { return it }
+            return null
+        }
+        return withTimeoutOrNull(10_000) {
+            var found: AccessibilityNodeInfo? = null
+            while (found == null) {
+                if (android.os.Build.VERSION.SDK_INT >= 33) automation.clearCache()
+                found = automation.rootInActiveWindow?.let(::find)
+                if (found == null) delay(150)
+            }
+            found
+        } ?: throw AssertionError("Not visible in the sandbox: $label")
     }
 
     private suspend fun openBrowser(account: SavedAccount, portalOnly: Boolean): String {

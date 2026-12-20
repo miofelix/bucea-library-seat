@@ -88,8 +88,8 @@ class WhitespaceUiInstrumentedTest {
         withFixture("vpn-accounts", content = {
             AccountsScreen(state, Modifier, onSave = { _, _, _ -> error("Unexpected campus save") }, onSelect = {},
                 onDelete = {}, onLogin = {}, onChangePassword = {}, onLogout = {}, onCheckCampus = {},
-                onRename = { _, _ -> }, onRoute = {}, onBindVpn = { id, login, password, _ ->
-                    if (login == "school-second" && password.isEmpty()) student.set(id)
+                onRename = { _, _ -> }, onRoute = {}, onBindVpn = { id, login, password, _, remember ->
+                    if (login == "school-second" && password.isEmpty() && !remember) student.set(id)
                 })
         }) {
             click(findWithScroll("The second account must be editable") { findDescription("修改 ${secondaryAccount.username}") })

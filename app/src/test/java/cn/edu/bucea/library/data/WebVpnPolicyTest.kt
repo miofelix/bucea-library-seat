@@ -12,6 +12,9 @@ class WebVpnPolicyTest {
         val account = SavedAccount("id", "A123", "library", "", WebVpnCredentials("one", "synthetic"), AccessRoute.WEB_VPN)
         val request = WebVpnSignIn(account, newBinding = true)
         assertEquals(account, request.accountToVerify())
+        val oneTime = WebVpnSignIn(account, newBinding = true, rememberPassword = false)
+        assertEquals("", oneTime.accountToVerify().vpn?.password)
+        assertEquals("synthetic", oneTime.account.vpn?.password)
         request.manualSso = true
         assertEquals("", request.accountToVerify().vpn?.password)
         assertEquals(account.password, request.accountToVerify().password)

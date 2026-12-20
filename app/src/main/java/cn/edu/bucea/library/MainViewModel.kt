@@ -158,21 +158,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissVpnBinding() = mutableState.update { it.copy(vpnBindingRequested = false) }
 
-    fun bindVpn(student: String, username: String, password: String, label: String) {
+    fun bindVpn(student: String, username: String, password: String, label: String, rememberPassword: Boolean) {
         if (!state.value.viaVpn || state.value.busy) return
         try {
             val account = store.prepareVpn(student.trim(), username.trim(), password, label.trim())
-            beginVpnSignIn(account, newBinding = true)
+            beginVpnSignIn(account, newBinding = true, rememberPassword = rememberPassword)
         } catch (error: IllegalArgumentException) {
             mutableState.update { it.copy(status = error.message ?: "请检查账号信息") }
         }
     }
 
-    private fun beginVpnSignIn(account: SavedAccount, newBinding: Boolean) {
+    private fun beginVpnSignIn(account: SavedAccount, newBinding: Boolean, rememberPassword: Boolean = true) {
         WebVpnSessions.release()
         mutableState.update { it.copy(authenticated = false, overview = null, status = "请完成学校统一认证",
             vpnBindingRequested = false, vpnExpired = false) }
-        pendingVpn.value = WebVpnSignIn(account, newBinding)
+        pendingVpn.value = WebVpnSignIn(account, newBinding, rememberPassword)
     }
 
     internal fun cancelVpnSignIn(request: WebVpnSignIn, message: String = "已取消 WebVPN 登录") {
@@ -191,8 +191,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?: throw LoginFailure(FailureKind.PROTOCOL, "无法恢复学校登录状态，请重新登录 WebVPN")
             syncAccounts()
             acceptVpn(overview)
-            if (request.newBinding && request.manualSso) mutableState.update {
-                it.copy(status = "已登录。手动认证的密码未保存，会话过期后需再次登录")
+            if (request.newBinding && verified.vpn?.password.isNullOrEmpty()) mutableState.update {
+                it.copy(status = "已登录。统一认证密码未保存，会话过期后需再次登录")
             }
         }
     }

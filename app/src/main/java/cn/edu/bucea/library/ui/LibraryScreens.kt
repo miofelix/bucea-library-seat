@@ -315,7 +315,7 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
     onChangePassword: () -> Unit, onLogout: () -> Unit, onCheckCampus: () -> Unit,
     onRename: (String, String) -> Unit, message: String? = null,
     onRoute: ((AccessRoute) -> Unit)? = null,
-    onBindVpn: ((String, String, String, String) -> Unit)? = null) {
+    onBindVpn: ((String, String, String, String, Boolean) -> Unit)? = null) {
     var editingAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<AccountSummary?>(null) }
@@ -368,7 +368,10 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
         val rename = { id: String, label: String -> onRename(id, label); showEditor = false }
         if (state.viaVpn && onBindVpn != null) {
             WebVpnBindingSheet(editing, { showEditor = false }, onRename = rename,
-                onBind = { student, login, password, label -> showEditor = false; onBindVpn(student, login, password, label) })
+                onBind = { student, login, password, label, remember ->
+                    showEditor = false
+                    onBindVpn(student, login, password, label, remember)
+                })
         } else AccountEditor(editing, state.busy, { showEditor = false }, onRename = rename,
             onSave = { username, password, label -> onSave(username, password, label); showEditor = false })
     }

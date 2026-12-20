@@ -2,14 +2,17 @@ package cn.edu.bucea.library.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -25,6 +28,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -85,7 +90,7 @@ internal fun WebVpnLimits() {
 @Composable
 internal fun WebVpnBindingSheet(
     account: AccountSummary?, onDismiss: () -> Unit,
-    onBind: (student: String, login: String, password: String, label: String) -> Unit,
+    onBind: (student: String, login: String, password: String, label: String, rememberPassword: Boolean) -> Unit,
     onRename: ((String, String) -> Unit)? = null,
 ) {
     // Never put an identity, password or pending login into the navigation saved-state bundle.
@@ -95,6 +100,7 @@ internal fun WebVpnBindingSheet(
     var password by remember(account?.id, registry) { mutableStateOf("") }
     var label by remember(account?.id, registry) { mutableStateOf(account?.label.orEmpty()) }
     var visible by remember { mutableStateOf(false) }
+    var rememberPassword by remember(account?.id, registry) { mutableStateOf(true) }
     val validStudent = student.matches(Regex("[A-Za-z0-9]{4,30}"))
     val validLogin = login.length <= 80 && login.none { it.isISOControl() }
     val shape = RoundedCornerShape(12.dp)
@@ -125,17 +131,26 @@ internal fun WebVpnBindingSheet(
                     } }, modifier = Modifier.fillMaxWidth().pauseUpdatesWhileFocused())
                 OutlinedTextField(label, { label = it }, label = { Text("备注名（可选）") },
                     singleLine = true, shape = shape, modifier = Modifier.fillMaxWidth().pauseUpdatesWhileFocused())
-                Text(if (password.isNotBlank()) "同意后将使用学校登录页验证。核对身份成功后，统一认证密码会在本机加密保存，用于自动登录。"
+                if (password.isNotBlank()) Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(rememberPassword,
+                        role = Role.Checkbox, onValueChange = { rememberPassword = it }),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(rememberPassword, onCheckedChange = null)
+                    Text("在本机加密保存统一认证密码", style = MaterialTheme.typography.bodyMedium)
+                }
+                Text(if (password.isNotBlank() && rememberPassword) "核对图书馆身份成功后保存，用于下次自动登录。"
+                    else if (password.isNotBlank()) "密码仅用于这次认证。绑定成功后不保留统一认证密码，会话过期后需重新登录。"
                     else if (editing) "留空将使用学校网页登录。绑定成功后会移除原来保存的统一认证密码，图书馆密码保持不变。"
                     else "密码留空可在学校网页登录。App 仅保存已验证的会话，过期后需要手动登录。",
                     color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         },
         confirmButton = {
-            Button(onClick = { onBind(student, login.ifBlank { student }, password, label.trim()) },
+            Button(onClick = { onBind(student, login.ifBlank { student }, password, label.trim(), password.isNotEmpty() && rememberPassword) },
                 enabled = validStudent && validLogin && (password.isEmpty() || password.isNotBlank()),
                 modifier = Modifier.heightIn(min = 48.dp), shape = shape) {
-                Text(if (password.isEmpty()) "去学校网页登录" else "同意并登录")
+                Text(if (password.isEmpty()) "去学校网页登录" else if (rememberPassword) "同意并登录" else "仅本次登录")
             }
         },
         dismissButton = {
