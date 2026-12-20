@@ -64,6 +64,8 @@ class LibraryFeatureViewModel internal constructor(
     private val feedbackEvents = Channel<String>(Channel.BUFFERED)
     val feedback: Flow<String> = feedbackEvents.receiveAsFlow()
     private var boundAccountId: String? = null
+    private var boundRoute = AccessRoute.CAMPUS
+    private val viaVpn get() = boundRoute == AccessRoute.WEB_VPN
     private var authenticated = false
     private var searchJob: Job? = null
     private var optionsJob: Job? = null
@@ -94,7 +96,8 @@ class LibraryFeatureViewModel internal constructor(
     private val historyItems = mutableMapOf<String, LibraryHistoryItem>()
 
     fun bindAccount(id: String?, loggedIn: Boolean) {
-        if (boundAccountId == id && authenticated == loggedIn) {
+        val route = accounts.route
+        if (boundAccountId == id && authenticated == loggedIn && boundRoute == route) {
             val label = accounts.accounts().find { it.id == id }?.let {
                 if (it.label.isBlank()) it.username else "${it.label} · ${it.username}"
             }.orEmpty()
@@ -105,8 +108,9 @@ class LibraryFeatureViewModel internal constructor(
         while (feedbackEvents.tryReceive().isSuccess) { /* A new account must not consume the old account's queued notices. */ }
         boundAccountId?.let { repository.releaseSession(it) }
         boundAccountId = id
+        boundRoute = route
         authenticated = loggedIn
-        favoriteIdsState.value = if (loggedIn && id != null) favorites.seats(id).mapTo(mutableSetOf()) { it.id } else emptySet()
+        favoriteIdsState.value = if (loggedIn && id != null && !viaVpn) favorites.seats(id).mapTo(mutableSetOf()) { it.id } else emptySet()
         pages.clear(); pageOffsets.clear(); backendSeats.clear(); requestedQuery = null; failedPageRequest = null
         requestedRoom = null; optionsReadFailed = false
         selectedDate = null; historyOffset = null; extensionState.value = emptyList()
@@ -115,16 +119,17 @@ class LibraryFeatureViewModel internal constructor(
         verificationProof = null; historyItems.clear()
         searchState.value = SeatSearchState(accountLabel = accounts.accounts().find { it.id == id }?.let { "${it.label} · ${it.username}" }.orEmpty())
         hubState.value = LibraryHubState()
-        if (loggedIn && id != null) refreshHub()
+        if (loggedIn && id != null && !viaVpn) refreshHub()
     }
 
     private fun account(): SavedAccount {
-        check(authenticated && accounts.activeAccountId == boundAccountId) { "请先登录当前图书馆账号" }
+        check(authenticated && accounts.activeAccountId == boundAccountId && accounts.route == boundRoute) { "请先登录当前图书馆账号" }
         return accounts.accounts().find { it.id == boundAccountId }
             ?: throw IllegalStateException("账号已移除，请重新选择账号")
     }
 
     fun loadSearch(favorite: NativeSeat? = null, force: Boolean = false) {
+        if (viaVpn) return
         if (favorite != null) pendingFavorite = favorite
         if (optionsJob?.isActive == true || searchState.value.reservationBusy) return
         val today = LocalDate.now(ZoneId.of("Asia/Shanghai"))
@@ -241,6 +246,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun searchSeats() {
+        if (viaVpn) return
         val current = searchState.value
         if (current.loading || current.reservationBusy || current.roomsLoading || current.roomsError != null) return
         val room = current.filters["room"]
@@ -313,13 +319,14 @@ class LibraryFeatureViewModel internal constructor(
 
     private fun nativeSeat(seat: LibrarySeat): NativeSeat = NativeSeat(seat.id, seat.label, seat.room,
         status = seat.status, available = seat.available,
-        localFavorite = boundAccountId?.let { id -> favorites.seats(id).any { it.id == seat.id } } == true)
+        localFavorite = !viaVpn && boundAccountId?.let { id -> favorites.seats(id).any { it.id == seat.id } } == true)
 
     // Kept for callers from older screen fixtures; results no longer paginate.
     fun nextPage() = Unit
     fun previousPage() = Unit
 
     fun toggleFavorite(seat: NativeSeat) {
+        if (viaVpn) return
         val id = boundAccountId ?: return
         val model = backendSeats[seat.id] ?: LibrarySeat(seat.id, seat.name, seat.location, seat.status, seat.available)
         val wasFavorite = favorites.seats(id).any { it.id == seat.id }
@@ -467,13 +474,15 @@ class LibraryFeatureViewModel internal constructor(
                         historyItems.clear()
                         // Fresh records restore cancellation independently of Wi-Fi-only seat actions.
                         actionRefreshRequired = false
-                        val resolvedItems = resolveHistoryItems(current, result.items)
+                        // The WebVPN history is a read-only timeline. Do not poll campus-only seat actions.
+                        val resolvedItems = if (viaVpn) result.items else resolveHistoryItems(current, result.items)
                         currentHistory = resolvedItems
                         val records = resolvedItems.map(::hubRecord)
                         hubState.update { it.copy(records = records, hasMore = result.nextOffset != null,
                             selectedRecord = it.selectedRecord?.let { selected -> records.firstOrNull { record -> record.id == selected.id } },
                             currentStatus = result.userStatus, notice = operationNotice(result.message)) }
                         historyOffset = result.nextOffset
+                        if (viaVpn) return@launch
                     }
                     HubSection.FAVORITES -> {
                         val saved = favorites.seats(current.id)
@@ -516,7 +525,8 @@ class LibraryFeatureViewModel internal constructor(
                     requiresLibraryWifi = user.requiresLibraryWifi || retainedWifiGuidance != null, error = retainedError) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { hubState.update { it.copy(error = listOfNotNull(retainedError, repository.userMessage(e)).joinToString("\n"),
-                currentReservation = null, actions = emptyList(), actionMessage = "当前预约状态同步失败，请连接校园网或图书馆 Wi-Fi 后刷新。") } }
+                currentReservation = null, actions = emptyList(), actionMessage = if (viaVpn) "请重新核对预约记录。"
+                    else "当前预约状态同步失败，请连接校园网或图书馆 Wi-Fi 后刷新。") } }
             finally { if (coroutineContext[Job]?.isActive == true) hubState.update { it.copy(loading = false) } }
         }
     }
@@ -540,8 +550,8 @@ class LibraryFeatureViewModel internal constructor(
         }
 
     private fun hubRecord(item: LibraryHistoryItem): HubRecord {
-        historyItems[item.id] = item
-        return HubRecord(item.id, item.title.ifBlank { "座位记录" }, item.status, item.details, canCancel = item.cancelPath != null,
+        historyItems[item.id] = if (viaVpn) item.copy(cancelPath = null) else item
+        return HubRecord(item.id, item.title.ifBlank { "座位记录" }, item.status, item.details, canCancel = !viaVpn && item.cancelPath != null,
             schedule = item.schedule)
     }
 
@@ -629,6 +639,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun cancelRecord(record: HubRecord) {
+        if (viaVpn) return
         if (hubState.value.loading || actionJob?.isActive == true || actionRefreshRequired || !record.canCancel) return
         val item = historyItems[record.id] ?: return
         if (hubState.value.section != HubSection.RESERVATIONS || item.cancelPath == null) return
@@ -660,6 +671,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun selectHubSection(section: HubSection) {
+        if (viaVpn && section != HubSection.RESERVATIONS) return
         if (hubState.value.loading || actionJob?.isActive == true) return
         dismissRecord()
         historyItems.clear(); historyOffset = null
@@ -677,7 +689,7 @@ class LibraryFeatureViewModel internal constructor(
                 val current = account()
                 val result = if (section == HubSection.VIOLATIONS) functions.violations(current, offset) else functions.history(current, offset)
                 historyOffset = result.nextOffset
-                val items = if (section == HubSection.RESERVATIONS) resolveHistoryItems(current, result.items) else result.items
+                val items = if (!viaVpn && section == HubSection.RESERVATIONS) resolveHistoryItems(current, result.items) else result.items
                 val records = items.map(::hubRecord).map { record -> if (actionRefreshRequired) record.copy(canCancel = false) else record }
                 hubState.update { it.copy(records = (it.records + records).distinctBy { record -> record.id },
                     hasMore = result.nextOffset != null, notice = operationNotice(result.message)) }
@@ -688,6 +700,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun removeFavorite(item: HubFavorite) {
+        if (viaVpn) return
         if (!item.local || hubState.value.section != HubSection.FAVORITES) return
         val id = boundAccountId ?: return
         val existed = favorites.seats(id).any { it.id == item.id }
@@ -701,6 +714,7 @@ class LibraryFeatureViewModel internal constructor(
 
     /** Fetch the current account's valid dates; choosing a favorite never changes destinations. */
     fun prepareFavoriteBooking(item: HubFavorite) {
+        if (viaVpn) return
         if (searchState.value.reservationBusy) return
         pendingFavorite = null
         searchJob?.cancel()
@@ -714,6 +728,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun selectFavoriteDate(item: HubFavorite, onDate: String): Boolean {
+        if (viaVpn) return false
         val state = searchState.value
         if (state.loading || state.reservationBusy || state.error != null || optionsJob?.isActive == true ||
             state.options["onDate"].orEmpty().none { it.value == onDate }) return false
@@ -738,6 +753,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun performAction(action: HubAction) {
+        if (viaVpn) return
         if (hubState.value.loading || actionJob?.isActive == true || actionRefreshRequired) return
         if (hubState.value.actions.none { it.id == action.id }) return
         actionJob = viewModelScope.launch {
@@ -783,6 +799,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun extendReservation(value: String) {
+        if (viaVpn) return
         if (actionJob?.isActive == true || actionRefreshRequired || extensionState.value.none { it.value == value }) return
         extensionState.value = emptyList()
         actionJob = viewModelScope.launch {

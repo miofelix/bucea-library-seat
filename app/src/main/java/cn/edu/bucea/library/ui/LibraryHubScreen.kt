@@ -140,6 +140,8 @@ fun LibraryHubScreen(
     favoriteBooking: FavoriteBookingActions? = null,
     onLocateSeat: ((ReservationMapTarget) -> Unit)? = null,
     onLocateRecord: ((HubRecord) -> Unit)? = null,
+    viaVpn: Boolean = false,
+    routeSelector: (@Composable () -> Unit)? = null,
 ) {
     var confirmingAction by remember(state.currentStatus, state.currentDetails, state.requiresLibraryWifi) { mutableStateOf<HubAction?>(null) }
     var removingFavorite by remember(state.section) { mutableStateOf<HubFavorite?>(null) }
@@ -183,9 +185,12 @@ fun LibraryHubScreen(
         verticalArrangement = Arrangement.spacedBy(LibrarySpacing.sectionGap),
     ) {
         item(key = "heading") {
-            LibraryPageHeader("我的图书馆", subtitle, onRefresh = onRefresh, refreshDescription = "刷新预约与座位", refreshEnabled = !state.loading)
+            LibraryPageHeader(if (viaVpn) "我的预约" else "我的图书馆", subtitle, onRefresh = onRefresh,
+                refreshDescription = "刷新预约与座位", refreshEnabled = !state.loading)
         }
-        item(key = "sections") {
+        if (routeSelector != null) item(key = "route") { routeSelector() }
+        if (viaVpn) item(key = "limits") { WebVpnLimits() }
+        else item(key = "sections") {
             HubSectionSwitch(state.section, !state.loading, onSection)
         }
         if (state.loading) item(key = "loading") {
@@ -203,7 +208,7 @@ fun LibraryHubScreen(
                 }
             }
         }
-        if (state.section == HubSection.RESERVATIONS) {
+        if (!viaVpn && state.section == HubSection.RESERVATIONS) {
             item(key = "current") {
                 HubCurrentReservation(state, onRefresh, onConfirmAction = { confirmingAction = it }, onLocateSeat = onLocateSeat,
                     onCancelReservation = { cancellingRecord = it })
@@ -230,7 +235,7 @@ fun LibraryHubScreen(
                 }
                 items(group.records, key = { "record_${it.id}" }) { record ->
                     HubReservationTimelineEntry(record, !state.loading, { onOpenRecord(record) },
-                        if (record.canCancel) ({ cancellingRecord = record }) else null,
+                        if (!viaVpn && record.canCancel) ({ cancellingRecord = record }) else null,
                         when {
                             onLocateRecord != null -> ({ onLocateRecord(record) })
                             onLocateSeat != null -> reservationMapTarget(record.details, record.schedule)?.let { target ->
@@ -302,7 +307,7 @@ fun LibraryHubScreen(
             },
             confirmButton = { TextButton(onClick = onDismissRecord, modifier = Modifier.heightIn(min = 48.dp)) { Text("关闭") } },
             dismissButton = {
-                if (record.canCancel && state.section == HubSection.RESERVATIONS) TextButton(
+                if (!viaVpn && record.canCancel && state.section == HubSection.RESERVATIONS) TextButton(
                     enabled = !state.loading && !state.detailsLoading,
                     onClick = { onDismissRecord(); cancellingRecord = record }, modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("取消预约", color = MaterialTheme.colorScheme.error) }

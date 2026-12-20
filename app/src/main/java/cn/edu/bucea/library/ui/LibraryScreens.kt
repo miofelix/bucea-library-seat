@@ -93,6 +93,7 @@ import cn.edu.bucea.library.AccountSummary
 import cn.edu.bucea.library.AppThemeColor
 import cn.edu.bucea.library.CampusAccess
 import cn.edu.bucea.library.LibraryUiState
+import cn.edu.bucea.library.data.AccessRoute
 import cn.edu.bucea.library.data.models.RegionOverviewState
 import cn.edu.bucea.library.data.models.RegionSeatOverview
 import java.time.LocalDate
@@ -106,11 +107,16 @@ private val ShanghaiZone = ZoneId.of("Asia/Shanghai")
 
 @Composable
 internal fun FeatureLoginPrompt(state: LibraryUiState, modifier: Modifier, onLogin: () -> Unit,
-    onCheckCampus: () -> Unit, onAccounts: () -> Unit) {
+    onCheckCampus: () -> Unit, onRoute: (AccessRoute) -> Unit, onAccounts: () -> Unit) {
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(horizontal = LibrarySpacing.pageHorizontal, vertical = LibrarySpacing.pageVertical),
         verticalArrangement = Arrangement.spacedBy(LibrarySpacing.sectionGap)) {
         LibraryPageHeader("欢迎来到图书馆", "为专注，找一个好位置。")
+        AccessRouteSelector(state.route, state.canChooseRoute, onRoute)
+        if (state.viaVpn) {
+            WebVpnCard(state, onLogin, onAccounts)
+            return@Column
+        }
         CampusAccessNotice(state, onCheckCampus)
         LibraryEmptyState("登录后使用图书馆功能", "保存图书馆账号，即可选座和查看预约。", icon = Icons.Outlined.Person)
         Text(state.status, color = Muted, style = MaterialTheme.typography.bodySmall)
@@ -128,7 +134,8 @@ internal fun Dashboard(state: LibraryUiState, hub: LibraryHubState, modifier: Mo
     onReservations: () -> Unit, onAccounts: () -> Unit, onOpenMap: () -> Unit, onFavorites: () -> Unit,
     regions: RegionOverviewState = RegionOverviewState(), onRefreshRegions: () -> Unit = onRefresh,
     onVerifyRegions: () -> Unit = {}, onRegion: (RegionSeatOverview) -> Unit = {},
-    onLocateSeat: ((cn.edu.bucea.library.data.models.ReservationMapTarget) -> Unit)? = null) {
+    onLocateSeat: ((cn.edu.bucea.library.data.models.ReservationMapTarget) -> Unit)? = null,
+    onRoute: ((AccessRoute) -> Unit)? = null) {
     val account = state.accounts.firstOrNull { it.id == state.activeAccountId }
     val name = state.overview?.displayName?.takeIf(String::isNotBlank)
         ?: account?.label?.takeIf(String::isNotBlank) ?: "同学"
@@ -148,6 +155,12 @@ internal fun Dashboard(state: LibraryUiState, hub: LibraryHubState, modifier: Mo
                 Text("北建大图书馆 · 今天也给专注留一点时间。", style = MaterialTheme.typography.bodySmall, color = Muted)
             }
             LibraryIconButton(Icons.Outlined.Person, "管理账号", onAccounts, enabled = !state.busy)
+        }
+        if (onRoute != null && (!state.authenticated || state.viaVpn || state.campusAccess == CampusAccess.UNREACHABLE))
+            AccessRouteSelector(state.route, state.canChooseRoute, onRoute)
+        if (state.viaVpn) {
+            WebVpnCard(state, onLogin, onAccounts, onOpenMap, onReservations)
+            return@Column
         }
         CampusAccessNotice(state, onRefresh)
         HomeOverviewCard(state, onRefresh)
@@ -283,10 +296,15 @@ private fun SessionCard(state: LibraryUiState, account: AccountSummary, onLogin:
     LibraryCard {
         Text(account.label.ifBlank { account.username }, color = Ink, style = MaterialTheme.typography.titleMedium)
         Text(state.status, style = MaterialTheme.typography.bodySmall, color = Muted)
-        Button(onClick = onLogin, enabled = !state.busy && state.campusAccess == CampusAccess.REACHABLE,
+        Button(onClick = onLogin, enabled = !state.busy && (state.viaVpn || state.campusAccess == CampusAccess.REACHABLE),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
             if (state.busy) { CircularProgressIndicator(Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
-            Text(if (state.busy) "正在登录…" else "登录图书馆")
+            Text(when {
+                state.busy -> "正在登录…"
+                state.viaVpn && account.vpnUsername == null -> "绑定 WebVPN"
+                state.viaVpn -> "登录 WebVPN"
+                else -> "登录图书馆"
+            })
         }
     }
 }
@@ -295,7 +313,9 @@ private fun SessionCard(state: LibraryUiState, account: AccountSummary, onLogin:
 internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (String, String, String) -> Unit,
     onSelect: (String) -> Unit, onDelete: (String) -> Unit, onLogin: () -> Unit,
     onChangePassword: () -> Unit, onLogout: () -> Unit, onCheckCampus: () -> Unit,
-    onRename: (String, String) -> Unit, message: String? = null) {
+    onRename: (String, String) -> Unit, message: String? = null,
+    onRoute: ((AccessRoute) -> Unit)? = null,
+    onBindVpn: ((String, String, String, String) -> Unit)? = null) {
     var editingAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<AccountSummary?>(null) }
@@ -308,7 +328,9 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
         .padding(horizontal = LibrarySpacing.pageHorizontal, vertical = LibrarySpacing.pageVertical),
         verticalArrangement = Arrangement.spacedBy(LibrarySpacing.sectionGap)) {
         LibraryPageHeader("账号管理", "你的登录信息，仅保存在本机。")
-        CampusAccessNotice(state, onCheckCampus)
+        if (onRoute != null) AccessRouteSelector(state.route, state.canChooseRoute, onRoute)
+        if (!state.viaVpn) CampusAccessNotice(state, onCheckCampus)
+        else if (state.authenticated || active == null) Text(state.status, color = Muted, style = MaterialTheme.typography.bodySmall)
         if (active != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Avatar(active.label.ifBlank { active.username }, 52)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -317,9 +339,11 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
             }
         }
         LibrarySectionTitle("已保存的账号", actionLabel = "添加", onAction = { editingAccountId = null; showEditor = true }, actionEnabled = !state.busy)
-        if (state.accounts.isEmpty()) LibraryEmptyState("添加第一个账号", "保存图书馆账号，连接校园网后自动登录。", icon = Icons.Outlined.Person)
+        if (state.accounts.isEmpty()) LibraryEmptyState("添加第一个账号",
+            if (state.viaVpn) "绑定统一认证账号后即可选座，无需先填写图书馆密码。" else "保存图书馆账号，连接校园网后自动登录。", icon = Icons.Outlined.Person)
         state.accounts.forEach { account ->
             AccountCard(account, selected = account.id == state.activeAccountId, busy = state.busy,
+                viaVpn = state.viaVpn,
                 onSelect = { onSelect(account.id) }, onEdit = { editingAccountId = account.id; showEditor = true },
                 onDelete = { deleting = account })
         }
@@ -328,8 +352,10 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
             Icon(Icons.Outlined.Add, null, Modifier.size(19.dp)); Spacer(Modifier.width(8.dp)); Text("添加账号")
         }
         if (state.authenticated) SettingsGroup {
-            SettingsEntry(Icons.Outlined.Password, "修改图书馆密码", "当前版本暂不支持", onClick = onChangePassword, enabled = !state.busy)
-            HorizontalDivider(color = Line)
+            if (!state.viaVpn) {
+                SettingsEntry(Icons.Outlined.Password, "修改图书馆密码", "当前版本暂不支持", onClick = onChangePassword, enabled = !state.busy)
+                HorizontalDivider(color = Line)
+            }
             SettingsEntry(Icons.Outlined.Logout, "退出登录", "账号仍会保存在本机", onClick = onLogout, enabled = !state.busy)
         } else if (active != null) SessionCard(state, active, onLogin)
         message?.let { Text(it, color = Accent, style = MaterialTheme.typography.bodySmall) }
@@ -338,10 +364,16 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
             Text("账号与密码加密保存在本机，验证码在设备上识别。", style = MaterialTheme.typography.bodySmall, color = Muted)
         }
     }
-    if (showEditor && (editingAccountId == null || editing != null)) AccountEditor(editing, state.busy, { showEditor = false }, onRename = { id, label -> onRename(id, label); showEditor = false },
-        onSave = { username, password, label -> onSave(username, password, label); showEditor = false })
+    if (showEditor && (editingAccountId == null || editing != null)) {
+        val rename = { id: String, label: String -> onRename(id, label); showEditor = false }
+        if (state.viaVpn && onBindVpn != null) {
+            WebVpnBindingSheet(editing, { showEditor = false }, onRename = rename,
+                onBind = { student, login, password, label -> showEditor = false; onBindVpn(student, login, password, label) })
+        } else AccountEditor(editing, state.busy, { showEditor = false }, onRename = rename,
+            onSave = { username, password, label -> onSave(username, password, label); showEditor = false })
+    }
     deleting?.let { account -> BusinessAlertDialog(onDismissRequest = { deleting = null },
-        title = { Text("删除保存的账号") }, text = { Text("将从此设备删除 ${account.username} 的登录信息。") },
+        title = { Text("删除保存的账号") }, text = { Text("将从此设备删除 ${account.username} 的登录信息、WebVPN 绑定和收藏。") },
         confirmButton = { Button(onClick = { onDelete(account.id); deleting = null }, enabled = !state.busy,
             colors = androidx.compose.material3.ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
             shape = RoundedCornerShape(12.dp), modifier = Modifier.heightIn(min = 48.dp)) { Text("删除") } },
@@ -349,7 +381,7 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
 }
 
 @Composable
-private fun AccountCard(account: AccountSummary, selected: Boolean, busy: Boolean, onSelect: () -> Unit,
+private fun AccountCard(account: AccountSummary, selected: Boolean, busy: Boolean, viaVpn: Boolean, onSelect: () -> Unit,
     onEdit: () -> Unit, onDelete: () -> Unit) {
     val largeText = LocalConfiguration.current.fontScale > 1.25f
     Surface(onClick = onSelect, enabled = !busy, modifier = Modifier.fillMaxWidth().semantics { this.selected = selected },
@@ -365,6 +397,9 @@ private fun AccountCard(account: AccountSummary, selected: Boolean, busy: Boolea
                         Text(account.label.ifBlank { "图书馆账号" }, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                             maxLines = if (separateActions) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                         Text(account.username, color = Muted, fontSize = 12.sp)
+                        if (viaVpn) Text(account.vpnUsername?.let { "WebVPN · $it" } ?: "待绑定 WebVPN",
+                            color = Muted, fontSize = 12.sp, overflow = TextOverflow.Ellipsis, maxLines = 2)
+                        else if (!account.hasLibraryPassword) Text("编辑以补填图书馆密码", color = Muted, fontSize = 12.sp)
                     }
                     if (!separateActions) {
                         IconButton(onClick = onEdit, enabled = !busy, modifier = Modifier.size(48.dp)) {
@@ -415,9 +450,13 @@ private fun AccountEditor(account: AccountSummary?, busy: Boolean, onDismiss: ()
     // Only the note and account ID survive recreation; credentials remain in memory.
     var label by rememberSaveable(account?.id) { mutableStateOf(account?.label.orEmpty()) }
     var visible by remember { mutableStateOf(false) }
-    BusinessSelectionSheet(onDismissRequest = onDismiss, title = { Text(if (account == null) "添加图书馆账号" else "编辑账号") }, text = {
+    BusinessSelectionSheet(onDismissRequest = onDismiss, secure = true, title = { Text(if (account == null) "添加图书馆账号" else "编辑账号") }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(LibrarySpacing.itemGap)) {
-            Text(if (account == null) "使用与图书馆网站相同的账号和密码。" else "备注可直接保存；如需更新密码，请填写新密码。",
+            Text(when {
+                account == null -> "使用与图书馆网站相同的账号和密码。"
+                !account.hasLibraryPassword -> "补填图书馆密码即可使用校园网直连。已绑定的 WebVPN 账号保持不变。"
+                else -> "备注可直接保存。如需更新密码，请填写新密码。"
+            },
                 color = Muted, style = MaterialTheme.typography.bodySmall)
             OutlinedTextField(username, { username = it.trim() }, label = { Text("学号 / 账号") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), readOnly = account != null, enabled = !busy,
@@ -461,9 +500,10 @@ internal fun SettingsScreen(state: LibraryUiState, modifier: Modifier, onAutoLog
         Column {
             LibrarySectionTitle("登录偏好")
             SettingsGroup {
-                PreferenceRow("自动恢复登录", "下次打开时恢复会话", state.autoLogin, onAutoLogin)
+                PreferenceRow("自动恢复登录", if (state.viaVpn) "会话过期时，使用已保存的统一认证密码登录" else "下次打开时恢复会话", state.autoLogin, onAutoLogin)
                 HorizontalDivider(color = Line)
-                PreferenceRow("失败时自动切换账号", "使用下一个已保存账号", state.autoSwitch, onAutoSwitch)
+                PreferenceRow("失败时自动切换账号", if (state.viaVpn) "WebVPN 仅支持手动换号" else "使用下一个已保存账号",
+                    state.autoSwitch && !state.viaVpn, onAutoSwitch, enabled = !state.viaVpn)
             }
         }
         SettingsGroup {
@@ -512,15 +552,15 @@ private fun SettingsEntry(icon: ImageVector, title: String, detail: String, onCl
 }
 
 @Composable
-private fun PreferenceRow(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onChange)
+private fun PreferenceRow(title: String, detail: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
+    Row(Modifier.fillMaxWidth().toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
         .heightIn(min = 64.dp).padding(vertical = LibrarySpacing.itemGap),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, color = Ink, style = MaterialTheme.typography.titleSmall)
             Text(detail, color = Muted, style = MaterialTheme.typography.bodySmall)
         }
-        Switch(checked, onCheckedChange = null)
+        Switch(checked, onCheckedChange = null, enabled = enabled)
     }
 }
 

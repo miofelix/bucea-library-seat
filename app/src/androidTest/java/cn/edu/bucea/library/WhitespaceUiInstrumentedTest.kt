@@ -28,8 +28,15 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import cn.edu.bucea.library.data.AccessRoute
+import cn.edu.bucea.library.ui.AccessRouteSelector
 import cn.edu.bucea.library.ui.AccountsScreen
+import cn.edu.bucea.library.ui.FeatureLoginPrompt
+import cn.edu.bucea.library.ui.HubRecord
+import cn.edu.bucea.library.ui.LibraryHubScreen
+import cn.edu.bucea.library.ui.LibraryHubState
 import cn.edu.bucea.library.ui.LibraryTheme
+import cn.edu.bucea.library.ui.SeatSelectionScreen
 import cn.edu.bucea.library.ui.SettingsScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,6 +61,68 @@ class WhitespaceUiInstrumentedTest {
     private val primaryAccount = AccountSummary("fixture-whitespace-primary", "209999990901", "演示账号一")
     private val secondaryAccount = AccountSummary("fixture-whitespace-secondary", "209999990902", "演示账号二")
     private val focusTrace = mutableListOf<String>()
+
+    @Test fun campusFailureOffersManualSwitchAndWebVpnNeverRequiresCampusAccess() {
+        val state = mutableStateOf(accountState().copy(authenticated = false, campusAccess = CampusAccess.UNREACHABLE))
+        val login = AtomicInteger()
+        withFixture("vpn-login", heading = "欢迎来到图书馆", content = {
+            FeatureLoginPrompt(state.value, Modifier, { login.incrementAndGet() }, {},
+                { route -> state.value = state.value.copy(route = route) }, {})
+        }) {
+            click(requireNode("A campus failure must leave WebVPN available") { findText("WebVPN") })
+            click(requireNode("First-time binding must work outside the campus") { findText("绑定 WebVPN") })
+            assertEquals(1, login.get())
+            assertFalse(hasText("登录图书馆"))
+            instrumentation.runOnMainSync { state.value = state.value.copy(busy = true) }
+            waitFor("A busy login must disable route changes") {
+                findText("校园网直连")?.let { !effectivelyEnabled(it) } == true
+            }
+            assertEquals(AccessRoute.WEB_VPN, state.value.route)
+        }
+    }
+
+    @Test fun editingOneBindingUsesTheCorrectStudentAndNeverCallsTheLibraryPasswordEditor() {
+        val student = AtomicReference<String>()
+        val state = accountState().copy(route = AccessRoute.WEB_VPN,
+            accounts = listOf(primaryAccount, secondaryAccount.copy(vpnUsername = "school-second")))
+        withFixture("vpn-accounts", content = {
+            AccountsScreen(state, Modifier, onSave = { _, _, _ -> error("Unexpected campus save") }, onSelect = {},
+                onDelete = {}, onLogin = {}, onChangePassword = {}, onLogout = {}, onCheckCampus = {},
+                onRename = { _, _ -> }, onRoute = {}, onBindVpn = { id, login, password, _ ->
+                    if (login == "school-second" && password.isEmpty()) student.set(id)
+                })
+        }) {
+            click(findWithScroll("The second account must be editable") { findDescription("修改 ${secondaryAccount.username}") })
+            waitFor("A bound account must show a separate WebVPN form") { hasText("编辑 WebVPN 绑定") }
+            click(findWithScroll("An empty password must allow official-page authentication") { findText("去学校网页登录") })
+            waitFor("Editing another account must retain that student's identity") { student.get() == secondaryAccount.username }
+        }
+    }
+
+    @Test fun vpnLayoutAndHistoryHideCampusActionsEvenWithStaleRecordFlags() {
+        val history = mutableStateOf(false)
+        val route = AtomicReference<AccessRoute>()
+        val record = HubRecord("example", "测试预约", "待签到", listOf("位置：测试区域 010"), canCancel = true)
+        withFixture("vpn-layout-history", heading = "布局选座", content = {
+            if (!history.value) SeatSelectionScreen(false, {}, {}, viaVpn = true,
+                searchContent = { error("WebVPN must not enter seat search") },
+                layoutContent = { androidx.compose.material3.Text("测试布局地图") })
+            else LibraryHubScreen(LibraryHubState(records = listOf(record)), onRefresh = {}, onSection = {},
+                onLoadMore = {}, onSearch = {}, onOpenMap = {}, onFavorite = {}, onRemoveFavorite = {},
+                onAction = {}, onCancelRecord = { error("Unexpected cancellation") }, onOpenRecord = {},
+                onDismissRecord = {}, viaVpn = true,
+                routeSelector = { AccessRouteSelector(AccessRoute.WEB_VPN, true) { route.set(it) } })
+        }) {
+            assertTrue(hasText("测试布局地图"))
+            assertFalse(hasText("自选座位"))
+            instrumentation.runOnMainSync { history.value = true }
+            waitFor("The WebVPN timeline must be available") { hasText("我的预约") && hasText("预约时间线") }
+            assertFalse(hasText("取消预约"))
+            assertFalse(hasText("收藏座位"))
+            click(requireNode("The personal tab must allow manual return to campus") { findText("校园网直连") })
+            waitFor("Campus route selection must reach the shared setter") { route.get() == AccessRoute.CAMPUS }
+        }
+    }
 
     @Test fun busyAccountsDisableEveryAddEditAndDeleteEntryUntilTheOperationFinishes() {
         val callbacks = AccountCallbacks()
@@ -271,7 +340,7 @@ class WhitespaceUiInstrumentedTest {
         }, assertions = assertions)
     }
 
-    private fun withFixture(caseName: String, restoration: FixtureRestoration? = null, compact: Boolean = false,
+    private fun withFixture(caseName: String, restoration: FixtureRestoration? = null, compact: Boolean = false, heading: String? = null,
         content: @Composable () -> Unit, assertions: () -> Unit) {
         val previousFlags = automation.serviceInfo.flags
         automation.serviceInfo = automation.serviceInfo.apply {
@@ -301,7 +370,9 @@ class WhitespaceUiInstrumentedTest {
                 }
             }
             instrumentation.waitForIdleSync()
-            waitFor("The synthetic screen must be in the foreground") { hasText("账号管理") || hasText("设置") }
+            waitFor("The synthetic screen must be in the foreground") {
+                if (heading != null) hasText(heading) else hasText("账号管理") || hasText("设置")
+            }
             assertions()
         } catch (failure: Throwable) {
             try { captureFailureArtifacts(caseName, failure) }

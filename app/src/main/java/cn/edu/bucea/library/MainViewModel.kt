@@ -116,7 +116,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setRoute(route: AccessRoute) {
-        if (state.value.route == route || pendingVpn.value != null) return
+        if (state.value.route == route || !state.value.canChooseRoute || pendingVpn.value != null) return
         operation?.cancel()
         store.activeAccountId?.let(repository::releaseSession)
         WebVpnSessions.release()
@@ -153,10 +153,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             mutableState.update { it.copy(authenticated = false, status = "请点击登录 WebVPN") }
         }
-    }
-
-    fun requestVpnBinding() {
-        if (state.value.viaVpn && !state.value.busy) mutableState.update { it.copy(vpnBindingRequested = true) }
     }
 
     fun dismissVpnBinding() = mutableState.update { it.copy(vpnBindingRequested = false) }

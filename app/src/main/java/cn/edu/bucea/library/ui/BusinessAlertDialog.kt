@@ -4,6 +4,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
 
 /** Includes dialogs whose selection state is local to a child screen. */
 class BusinessInteractions {
@@ -54,6 +56,7 @@ fun BusinessSelectionSheet(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
     scrollContent: Boolean = true,
+    secure: Boolean = false,
 ) {
     val interactions = LocalBusinessInteractions.current
     DisposableEffect(interactions) {
@@ -63,6 +66,7 @@ fun BusinessSelectionSheet(
     val contentHeight = (LocalConfiguration.current.screenHeightDp.dp * .55f).coerceAtMost(480.dp)
     val contentScrollState = rememberScrollState()
     ModalBottomSheet(onDismissRequest = onDismissRequest,
+        properties = ModalBottomSheetProperties(securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit),
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {

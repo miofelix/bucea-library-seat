@@ -35,4 +35,5 @@ data class LibraryUiState(
     val vpnExpired: Boolean = false,
 ) {
     val viaVpn get() = route == AccessRoute.WEB_VPN
+    val canChooseRoute get() = !busy || (!viaVpn && !authenticated && campusAccess == CampusAccess.CHECKING)
 }
