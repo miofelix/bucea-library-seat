@@ -160,7 +160,7 @@ class MainViewModel internal constructor(application: Application, private val s
             return
         }
         if (initial == VpnLoginStep.SIGNED_OUT) {
-            mutableState.update { it.copy(authenticated = false, status = "已退出登录，请手动登录 WebVPN") }
+            mutableState.update { it.copy(authenticated = false, status = "已退出登录，请重新登录") }
             return
         }
         requireNotNull(account)
@@ -168,10 +168,13 @@ class MainViewModel internal constructor(application: Application, private val s
         val overview = if (signedOut) null else repository.verifyVpn(account)
         if (overview != null) {
             acceptVpn(overview)
+        } else if (explicit && account.vpn?.password.isNullOrBlank()) {
+            mutableState.update { it.copy(authenticated = false, loginPrompt = AccessRoute.WEB_VPN,
+                status = "请使用学校统一认证密码登录") }
         } else if (vpnLoginStep(account, false, explicit, store.autoLogin, triedRestore = true) == VpnLoginStep.AUTHENTICATE) {
             beginVpnSignIn(account, newBinding = false)
         } else {
-            mutableState.update { it.copy(authenticated = false, status = "请点击登录 WebVPN") }
+            mutableState.update { it.copy(authenticated = false, status = "请重新登录图书馆") }
         }
     }
 

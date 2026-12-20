@@ -24,6 +24,7 @@ import cn.edu.bucea.library.data.SessionCookieJar
 import cn.edu.bucea.library.data.WebVpnSessions
 import cn.edu.bucea.library.data.SeatFavoritesStore
 import cn.edu.bucea.library.ui.HubSection
+import cn.edu.bucea.library.ui.NativeSeat
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
@@ -130,6 +131,39 @@ class AccountSessionInstrumentedTest {
         val again = store.prepareVpn(candidate.username, "replacement", "")
         assertEquals(candidate.id, again.id)
         assertEquals(candidate, store.accounts().single())
+    }
+
+    @Test fun oneTimeLoginForASavedStudentNeverPromptsForAnotherUsernameOrChangesIdentityOnDismiss() = runBlocking<Unit> {
+        withContext(Dispatchers.Main) {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val store = AccountStore(context)
+            store.route = AccessRoute.WEB_VPN
+            val account = store.prepareVpn("209999990071", "", "测试同学").also(store::saveVpn)
+            store.setSignedOut(account.id, true)
+            val lifecycle = ViewModelStore()
+            val vm = MainViewModel(app, store).also { lifecycle.put("one-time-sign-in", it) }
+            try {
+                vm.login()
+                assertEquals(AccessRoute.WEB_VPN, vm.state.value.loginPrompt)
+                assertEquals(account.username, vm.state.value.activeAccount?.username)
+                vm.submitLogin("209999990072", "fake", "", false)
+                assertNull(vm.vpnSignIn.value)
+                assertEquals(account.id, store.activeAccountId)
+                vm.dismissLogin()
+                assertNull(vm.state.value.loginPrompt)
+                assertTrue(store.isSignedOut(account.id))
+                vm.login()
+                vm.submitLogin(account.username, "fake", account.label, false)
+                val request = requireNotNull(vm.vpnSignIn.value)
+                assertEquals(account.id, request.account.id)
+                assertEquals(account.username, request.account.vpn?.username)
+                assertEquals("", request.accountToVerify().vpn?.password)
+                vm.cancelVpnSignIn(request)
+                assertEquals(account, store.accounts().single())
+            } finally {
+                lifecycle.clear()
+            }
+        }
     }
 
     @Test fun webVpnLoginFailuresAndDeletionNeverSelectAnotherStudent() = runBlocking<Unit> {
@@ -263,10 +297,11 @@ class AccountSessionInstrumentedTest {
                 assertFalse(vm.hub.value.records.single().canCancel)
                 assertTrue(calls.containsAll(listOf("/freeBook/ajaxSearch", "/user/violations", "/freeBook/fav", "/history")))
                 store.route = AccessRoute.CAMPUS
-                vm.bindAccount(original.id, true)
+                vm.bindAccount(original.id, true, HubSection.FAVORITES)
+                assertEquals(HubSection.FAVORITES, vm.hub.value.section)
+                assertTrue(vm.hub.value.records.isEmpty())
                 assertEquals(setOf("12"), vm.favoriteSeatIds.value)
                 assertNull(vm.vpnDraft)
-                vm.selectHubSection(HubSection.FAVORITES)
                 vm.removeFavorite(vm.hub.value.favorites.single())
                 assertTrue(vm.favoriteSeatIds.value.isEmpty())
             } finally {
@@ -290,6 +325,12 @@ class AccountSessionInstrumentedTest {
 
     @Test fun vpnRepeatedMatchingRecordsAlsoPreventSubmission() = runBookingFixture("repeated")
 
+    @Test fun favoriteTimeoutReturnsToHistoryAndSurvivesRecreationWithoutResubmission() =
+        runBookingFixture("timeout", fromFavorites = true)
+
+    @Test fun matchingHistoryFromFavoritesRestoresReservationSectionAndDoesNotPost() =
+        runBookingFixture("already", fromFavorites = true)
+
     @Test fun vpnUnknownHistoryFormatPreventsBookingButRetainsTheChoice() = runBookingFixture("unknown-history")
 
     @Test fun vpnUnrecognizableHistoryRowsCannotAuthorizeSubmission() = runBookingFixture("invalid-rows")
@@ -298,7 +339,7 @@ class AccountSessionInstrumentedTest {
         runBookingFixture("refused")
 
     /** Real Android view model and vault, fully synthetic transport, no school network access. */
-    private fun runBookingFixture(scenario: String) = runBlocking<Unit> {
+    private fun runBookingFixture(scenario: String, fromFavorites: Boolean = false) = runBlocking<Unit> {
         withContext(Dispatchers.Main) {
             val store = AccountStore(context)
             store.route = AccessRoute.WEB_VPN
@@ -321,6 +362,7 @@ class AccountSessionInstrumentedTest {
                     "/self" -> {
                         if (failPreparation) throw VpnLoginRequired()
                         """<input id="sysUsername" value="${account.username}">
+                            <div id="options_onDate"><a value="$date">明天</a></div>
                             <form id="reserveForm" method="post" action="/seat/apiExtend/resSpecial">
                             <input type="hidden" name="SYNCHRONIZER_TOKEN" value="fake-one-use">
                             <input type="hidden" name="SYNCHRONIZER_URI" value="/seat/self"></form>"""
@@ -356,7 +398,7 @@ class AccountSessionInstrumentedTest {
             val scope = ViewModelStore()
             fun viewModel() = LibraryFeatureViewModel(app, null, store, actions).also {
                 scope.put("fake-vpn", it)
-                it.bindAccount(account.id, true)
+                it.bindAccount(account.id, true, if (fromFavorites) HubSection.FAVORITES else HubSection.RESERVATIONS)
             }
             try {
                 var vm = viewModel()
@@ -366,9 +408,19 @@ class AccountSessionInstrumentedTest {
                     vm.selectEnd("660")
                     assertEquals("660", vm.search.value.selectedEnd)
                 }
-                select()
+                if (fromFavorites) {
+                    assertEquals(HubSection.FAVORITES, vm.hub.value.section)
+                    vm.toggleFavorite(NativeSeat(seat.id, seat.label, seat.room))
+                    val item = vm.hub.value.favorites.single()
+                    vm.prepareFavoriteBooking(item)
+                    assertTrue(vm.selectFavoriteDate(item, date))
+                    vm.selectStart("600")
+                    vm.selectEnd("660")
+                    assertEquals("660", vm.search.value.selectedEnd)
+                } else select()
                 assertEquals(0, posts)
                 vm.confirmReservation()
+                if (fromFavorites) assertEquals(HubSection.RESERVATIONS, vm.hub.value.section)
                 if (scenario in setOf("already", "repeated", "unknown-history", "invalid-rows")) {
                     assertEquals(0, posts)
                     assertNull(store.vpnReview(account.id))
@@ -414,6 +466,7 @@ class AccountSessionInstrumentedTest {
                 assertEquals(1, posts)
                 vm = viewModel()
                 assertTrue(vm.reviewRequested.value)
+                assertEquals(HubSection.RESERVATIONS, vm.hub.value.section)
                 vm.reviewOpened()
                 val previousReads = historyReads
                 vm.refreshHub()
@@ -436,6 +489,7 @@ class AccountSessionInstrumentedTest {
                 assertEquals(1, posts)
             } finally {
                 scope.clear()
+                if (fromFavorites) SeatFavoritesStore(app).clear(account.id)
                 WebVpnSessions.release()
             }
         }

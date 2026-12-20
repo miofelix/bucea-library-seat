@@ -813,7 +813,6 @@ class LibraryHubUiInstrumentedTest {
                                 onSection = onSection,
                                 onLoadMore = onLoadMore,
                                 onSearch = onSearch,
-                                onOpenMap = {},
                                 onFavorite = onFavorite,
                                 onRemoveFavorite = onRemoveFavorite,
                                 onAction = onAction,

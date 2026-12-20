@@ -132,7 +132,6 @@ fun LibraryHubScreen(
     onSection: (HubSection) -> Unit,
     onLoadMore: () -> Unit,
     onSearch: () -> Unit,
-    onOpenMap: () -> Unit,
     onFavorite: (HubFavorite) -> Unit,
     onRemoveFavorite: (HubFavorite) -> Unit,
     onAction: (HubAction) -> Unit,
@@ -259,10 +258,7 @@ fun LibraryHubScreen(
             }
         } else {
             items(state.records, key = { "record_${it.id}" }) { record ->
-                HubRecordCard(
-                    record, !state.loading, { onOpenRecord(record) },
-                    if (state.section == HubSection.RESERVATIONS && record.canCancel) ({ cancellingRecord = record }) else null,
-                )
+                HubRecordCard(record, !state.loading, { onOpenRecord(record) })
             }
         }
         if (empty && !state.loading && state.error == null) item(key = "empty") {

@@ -94,6 +94,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
     var layoutSelected by rememberSaveable { mutableStateOf(false) }
     var vpnOpened by rememberSaveable(state.activeAccountId, state.route) { mutableStateOf(false) }
     var keepDestinationFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var previousSection by rememberSaveable { mutableStateOf(HubSection.RESERVATIONS) }
     var reservationMapReturnTab by rememberSaveable(state.activeAccountId, state.authenticated) { mutableStateOf<Int?>(null) }
     var signOutOpen by remember { mutableStateOf(false) }
     var accountMessage by remember { mutableStateOf<String?>(null) }
@@ -108,6 +109,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
         change()
         if (viewModel.state.value.route != current.route) {
             keepDestinationFor = current.activeAccountId.takeIf { current.authenticated }
+            previousSection = features.hub.value.section
             verification.dismiss()
             features.bindAccount(null, false)
             regions.bindAccount(null, false)
@@ -142,10 +144,11 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
             maps.reopen(draft) { features.resumeVpnSelection(draft, it) }
         else maps.refresh()
     }
-    LaunchedEffect(state.vpnExpired, state.busy, seatState.reservationBusy, mutating, accountState.busy) {
-        if (state.vpnExpired && !state.busy && !seatState.reservationBusy && !mutating && !accountState.busy) {
+    LaunchedEffect(state.vpnExpired, state.loginPrompt, state.busy, seatState.reservationBusy, mutating, accountState.busy) {
+        if (state.vpnExpired && state.loginPrompt == null && !state.busy && !seatState.reservationBusy && !mutating && !accountState.busy) {
             features.rememberVpnSelection(maps.mapState.value)
             keepDestinationFor = state.activeAccountId
+            previousSection = features.hub.value.section
             viewModel.renewVpn()
         }
     }
@@ -171,7 +174,9 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
     val destinations = listOf("首页" to Icons.Outlined.Home, "选座" to Icons.Outlined.GridView,
         "我的" to Icons.Outlined.AutoStories, "账号" to Icons.Outlined.Person, "设置" to Icons.Outlined.Settings)
     LaunchedEffect(state.activeAccountId, state.authenticated, state.route) {
-        features.bindAccount(state.activeAccountId, state.authenticated)
+        val returning = keepDestinationFor != null && keepDestinationFor == state.activeAccountId
+        features.bindAccount(state.activeAccountId, state.authenticated,
+            if (returning && tab == 2) previousSection else HubSection.RESERVATIONS)
         regions.bindAccount(state.activeAccountId, state.authenticated)
         maps.bindAccount(state.activeAccountId, state.authenticated)
         nativeAccount.bindAccount(state.activeAccountId, state.authenticated)
@@ -184,7 +189,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
             if (state.viaVpn && !vpnOpened) {
                 vpnOpened = true
                 if (!features.reviewRequested.value &&
-                    (features.vpnDraft != null || keepDestinationFor != state.activeAccountId)) {
+                    (features.vpnDraft != null || !returning)) {
                     layoutSelected = true
                     tab = 1
                 }
@@ -337,7 +342,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
                     )
                 } else FeatureLoginPrompt(state, Modifier.padding(padding), viewModel::login, viewModel::refresh, onRoute) { tab = 3 }
                 tab == 2 -> if (state.authenticated) LibraryHubScreen(hubState, Modifier.padding(padding), features::refreshHub,
-                    features::selectHubSection, features::loadMoreHistory, onSearch = { layoutSelected = false; tab = 1 }, onOpenMap = { maps.showRegionSelector(); tab = 1; layoutSelected = true },
+                    features::selectHubSection, features::loadMoreHistory, onSearch = { layoutSelected = false; tab = 1 },
                     onFavorite = features::prepareFavoriteBooking,
                     onRemoveFavorite = features::removeFavorite, onAction = features::performAction,
                     onCancelRecord = if (state.viaVpn) null else features::cancelRecord,

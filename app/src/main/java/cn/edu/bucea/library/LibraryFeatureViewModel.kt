@@ -100,7 +100,7 @@ class LibraryFeatureViewModel internal constructor(
     private var verificationProof: VerificationProof? = null
     private val historyItems = mutableMapOf<String, LibraryHistoryItem>()
 
-    fun bindAccount(id: String?, loggedIn: Boolean) {
+    fun bindAccount(id: String?, loggedIn: Boolean, initialSection: HubSection = HubSection.RESERVATIONS) {
         val route = accounts.route
         if (route != AccessRoute.WEB_VPN || id != vpnDraft?.accountId ||
             (id != null && accounts.isSignedOut(id))) vpnDraft = null
@@ -126,7 +126,8 @@ class LibraryFeatureViewModel internal constructor(
         verificationProof = null; historyItems.clear()
         searchState.value = SeatSearchState(accountLabel = accounts.accounts().find { it.id == id }?.let { "${it.label} · ${it.username}" }.orEmpty())
         val review = if (loggedIn && id != null && viaVpn) accounts.vpnReview(id) else null
-        hubState.value = LibraryHubState(reviewMessage = review?.message())
+        val section = if (loggedIn && review == null) initialSection else HubSection.RESERVATIONS
+        hubState.value = LibraryHubState(section = section, reviewMessage = review?.message())
         openReview.value = review != null
         if (review != null) vpnDraft = null
         if (loggedIn && id != null && !viaVpn) refreshHub()
@@ -803,7 +804,8 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun selectHubSection(section: HubSection) {
-        if (hubState.value.loading || actionJob?.isActive == true) return
+        if (actionJob?.isActive == true || (hubState.value.loading && hubState.value.section == section)) return
+        hubJob?.cancel()
         dismissRecord()
         historyItems.clear(); historyOffset = null
         hubState.update { it.copy(section = section, records = emptyList(), favorites = emptyList(), hasMore = false, notice = null) }

@@ -136,7 +136,7 @@ class WhitespaceUiInstrumentedTest {
                 searchContent = { androidx.compose.material3.Text("测试自选搜索") },
                 layoutContent = { androidx.compose.material3.Text("测试布局地图") })
             else LibraryHubScreen(LibraryHubState(records = listOf(record)), onRefresh = {}, onSection = {},
-                onLoadMore = {}, onSearch = {}, onOpenMap = {}, onFavorite = {}, onRemoveFavorite = {},
+                onLoadMore = {}, onSearch = {}, onFavorite = {}, onRemoveFavorite = {},
                 onAction = {}, onCancelRecord = null, onOpenRecord = {}, onDismissRecord = {},
                 routeSelector = { AccessRouteMenu(AccessRoute.WEB_VPN, true, compact = true) { route.set(it) } })
         }) {
@@ -208,7 +208,7 @@ class WhitespaceUiInstrumentedTest {
             val state = accountState().copy(route = AccessRoute.WEB_VPN)
             withFixture("shared-top-hub-$compact", compact = compact, heading = "我的图书馆", content = {
                 LibraryHubScreen(LibraryHubState(currentStatus = "NO_RESERVATION"), onRefresh = {}, onSection = {},
-                    onLoadMore = {}, onSearch = {}, onOpenMap = {}, onFavorite = {}, onRemoveFavorite = {},
+                    onLoadMore = {}, onSearch = {}, onFavorite = {}, onRemoveFavorite = {},
                     onAction = {}, onCancelRecord = null, onOpenRecord = {}, onDismissRecord = {},
                     routeSelector = { AccessRouteMenu(state.route, true, compact = true) {} })
             }) {
