@@ -18,7 +18,7 @@ internal object WebVpnSessions {
     private fun key(id: String) = "vpn_$id"
 
     fun candidate(store: AccountStore, account: SavedAccount, cookieHeader: String?): Session? {
-        val jar = SessionCookieJar(store, key(account.id), provisional = true, restore = cookieHeader == null)
+        val jar = SessionCookieJar(store, key(account.id), provisional = true, restore = cookieHeader == null, webVpn = true)
         val map = WebVpnPolicy.MAP.toHttpUrl()
         if (cookieHeader != null) jar.saveFromResponse(map, WebVpnPolicy.importCookies(cookieHeader))
         return if (jar.loadForRequest(map).isEmpty()) null else Session(account.id, jar)

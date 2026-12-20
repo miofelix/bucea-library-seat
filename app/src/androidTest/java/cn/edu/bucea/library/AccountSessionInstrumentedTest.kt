@@ -11,6 +11,7 @@ import androidx.lifecycle.ViewModelStore
 import cn.edu.bucea.library.data.LibraryFunctionsRepository
 import cn.edu.bucea.library.data.VpnLoginRequired
 import cn.edu.bucea.library.data.WebVpnReview
+import cn.edu.bucea.library.data.WebVpnPolicy
 import cn.edu.bucea.library.data.models.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -365,6 +366,32 @@ class AccountSessionInstrumentedTest {
         } finally {
             WebVpnSessions.release()
         }
+    }
+
+    @Test fun rotatedOrDeletedParentDomainCookiesReplaceTheOriginalWebViewCopy() {
+        val store = AccountStore(context)
+        store.route = AccessRoute.WEB_VPN
+        val student = store.prepareVpn("209999990037", "demo", "", "").also(store::saveVpn)
+        val map = WebVpnPolicy.MAP.toHttpUrl()
+        val candidate = requireNotNull(WebVpnSessions.candidate(store, student, "vpn=initial"))
+        try {
+            WebVpnSessions.activate(store, candidate)
+            val rotated = requireNotNull(Cookie.parse(map, "vpn=fresh; Domain=door.bucea.edu.cn; Path=/"))
+            candidate.jar.saveFromResponse(map, listOf(rotated))
+            val pinned = candidate.jar.loadForRequest(map).single()
+            assertEquals("fresh", pinned.value)
+            assertTrue(pinned.hostOnly && pinned.httpOnly && pinned.secure)
+            assertTrue(candidate.jar.loadForRequest(WebVpnPolicy.PORTAL.toHttpUrl()).isEmpty())
+            assertTrue(candidate.jar.loadForRequest(map.newBuilder().port(8443).build()).isEmpty())
+            WebVpnSessions.release()
+            val restored = requireNotNull(WebVpnSessions.candidate(store, student, null))
+            WebVpnSessions.activate(store, restored)
+            assertEquals("fresh", restored.jar.loadForRequest(map).single().value)
+            restored.jar.saveFromResponse(map, listOf(requireNotNull(Cookie.parse(map,
+                "vpn=expired; Domain=door.bucea.edu.cn; Path=/seat/; Max-Age=0"))))
+            assertTrue(restored.jar.loadForRequest(map).isEmpty())
+            assertNull(WebVpnSessions.candidate(store, student, null))
+        } finally { WebVpnSessions.release() }
     }
 
     @Test

@@ -32,6 +32,7 @@ internal enum class VpnAuthStep(val text: String, val manual: Boolean = false) {
     PORTAL("正在打开学校 WebVPN…"),
     SIGN_IN("正在进行学校统一认证…"),
     MANUAL("请在下方学校页面完成登录或验证", true),
+    LIBRARY_LOGIN("图书馆还需要登录。请在下方选择统一平台，或输入该学号的图书馆凭据。", true),
     IMAGE_UNAVAILABLE("未能读取验证码，请在学校页面登录", true),
     CHECK_CODE("正在本机识别登录验证码…"),
     CODE_UNCLEAR("验证码未识别清楚，请在学校页面登录", true),
@@ -116,6 +117,8 @@ internal class WebVpnAuthBrowser(
         browser = null
         view.stopLoading()
         view.webViewClient = WebViewClient()
+        view.clearFormData()
+        view.clearCache(true)
         view.clearHistory()
         view.destroy()
         cookies.removeAllCookies(null)
@@ -220,7 +223,7 @@ internal class WebVpnAuthBrowser(
         timeout?.cancel()
         if (address.host == WebVpnPolicy.SSO_HOST) request.manualSso = true
         manual = true
-        report(step, address.host)
+        report(if (address.host == WebVpnPolicy.LIBRARY_HOST) VpnAuthStep.LIBRARY_LOGIN else step, address.host)
     }
 
     private suspend fun offerManualIfStillHere(view: WebView, url: String, address: HttpUrl) {

@@ -29,15 +29,17 @@ internal object WebVpnPolicy {
     fun https(url: HttpUrl): Boolean = url.isHttps && url.port == 443 &&
         url.username.isEmpty() && url.password.isEmpty()
 
+    fun isSeatProxy(url: HttpUrl): Boolean = https(url) && url.host == LIBRARY_HOST && url.encodedPath.startsWith("/seat/")
+
     fun authUrl(value: String): HttpUrl? = value.toHttpUrlOrNull()?.takeIf {
         https(it) && it.host in setOf("door.bucea.edu.cn", SSO_HOST, LIBRARY_HOST)
     }
 
     fun allowAuthResource(value: String, method: String): Boolean {
         val url = authUrl(value) ?: return false
-        if (url.host != LIBRARY_HOST) return true
+        if (url.host != LIBRARY_HOST) return method in setOf("GET", "HEAD", "POST", "OPTIONS")
         val path = url.encodedPath.removePrefix("/seat")
-        if (method == "POST") return path == "/auth/signIn"
+        if (method == "POST") return url.encodedPath == "/seat/auth/signIn"
         if (method != "GET" && method != "HEAD") return false
         return path !in writes && path != "/logout" && !path.startsWith("/reservation/") &&
             !path.startsWith("/user/") && !path.startsWith("/checkInFilter/")
@@ -96,6 +98,21 @@ internal object WebVpnPolicy {
             Cookie.parse(url, part.trim() + "; Path=/seat; Secure; HttpOnly")
                 ?.takeIf { it.hostOnly && it.domain == LIBRARY_HOST && it.name == name && it.value.isNotEmpty() }
         }.distinctBy { it.name }
+    }
+
+    /** The WebView handoff has no path metadata. Map parent-domain rotations and deletions back
+     * to that same local scope, while preserving cookies for narrower paths. */
+    fun scopedCookie(cookie: Cookie): Cookie? {
+        val domain = cookie.domain
+        if (domain != LIBRARY_HOST && (cookie.hostOnly || !LIBRARY_HOST.endsWith(".$domain") ||
+                domain != "bucea.edu.cn" && !domain.endsWith(".bucea.edu.cn"))) return null
+        val path = when {
+            cookie.path in setOf("/", "/seat", "/seat/") -> "/seat"
+            cookie.path.startsWith("/seat/") -> cookie.path
+            else -> return null
+        }
+        return Cookie.Builder().name(cookie.name).value(cookie.value).expiresAt(cookie.expiresAt)
+            .hostOnlyDomain(LIBRARY_HOST).path(path).secure().httpOnly().build()
     }
 
     /** The history page lacks #sysUsername. Only map and booking preparation can establish identity. */

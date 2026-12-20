@@ -56,6 +56,17 @@ class WebVpnPolicyTest {
             .forEach { assertFalse(WebVpnPolicy.isSchoolSignIn((sso + it).toHttpUrl())) }
     }
 
+    @Test fun authenticationResourcesCannotPerformSeatOperations() {
+        assertTrue(WebVpnPolicy.allowAuthResource(WebVpnPolicy.MAP, "GET"))
+        assertTrue(WebVpnPolicy.allowAuthResource("$proxy/auth/signIn", "POST"))
+        assertFalse(WebVpnPolicy.allowAuthResource(WebVpnPolicy.PORTAL, "DELETE"))
+        assertFalse(WebVpnPolicy.allowAuthResource("https://other.example", "GET"))
+        for (operation in listOf("/selfRes", "/apiExtend/resSpecial", "/user/checkIn", "/checkInFilter/myCheckIn",
+            "/reservation/cancel", "/user/stopUsing", "/logout")) {
+            for (method in listOf("GET", "POST", "HEAD")) assertFalse(WebVpnPolicy.allowAuthResource(proxy + operation, method))
+        }
+    }
+
     @Test fun onlyTheSelectedProxyAndSupportedOperationsAreRoutable() {
         for (p in listOf("/map", "/mapBook/mapSummary?date=2026-12-21", "/mapBook/getSeatsByRoom?room=1",
             "/freeBook/ajaxGetTime?id=93", "/apiExtend/getEndTime?start=540", "/self", "/history?type=SEAT"))

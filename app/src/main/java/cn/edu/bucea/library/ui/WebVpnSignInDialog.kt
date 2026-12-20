@@ -1,5 +1,7 @@
 package cn.edu.bucea.library.ui
 
+import android.webkit.WebView
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +17,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,6 +37,13 @@ import cn.edu.bucea.library.data.WebVpnSignIn
 
 @Composable
 internal fun WebVpnSignInDialog(request: WebVpnSignIn, viewModel: MainViewModel) {
+    val available = remember(request) { runCatching { WebView.getCurrentWebViewPackage() != null }.getOrDefault(false) }
+    if (!available) {
+        LaunchedEffect(request) {
+            viewModel.cancelVpnSignIn(request, "系统 WebView 不可用，请更新或启用后重试，也可切回校园网直连")
+        }
+        return
+    }
     val cancel = { viewModel.cancelVpnSignIn(request) }
     Dialog(onDismissRequest = cancel, properties = DialogProperties(
         usePlatformDefaultWidth = false, dismissOnClickOutside = false, securePolicy = SecureFlagPolicy.SecureOn,
