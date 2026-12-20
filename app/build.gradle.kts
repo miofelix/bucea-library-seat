@@ -8,6 +8,7 @@ val releaseDistributions = providers.gradleProperty("releaseDistributions").map(
 // Compress native libraries to reduce direct APK downloads. Android extracts the
 // device's ABI once at installation; models remain bundled for offline use.
 val compressNativeLibraries = providers.gradleProperty("compressNativeLibraries").map(String::toBoolean).orElse(true)
+val isolatedDebug = providers.gradleProperty("isolatedDebug").map(String::toBoolean).getOrElse(false)
 
 android {
     namespace = "cn.edu.bucea.library"
@@ -22,7 +23,15 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    if (isolatedDebug) sourceSets.getByName("debug").res.srcDir("src/isolated/res")
     buildTypes {
+        debug {
+            // Opt in for device checks alongside an existing install. Keep normal debug IDs unchanged.
+            if (isolatedDebug) {
+                applicationIdSuffix = ".sandbox"
+                versionNameSuffix = "-sandbox"
+            }
+        }
         release {
             isDebuggable = false
             // Existing installs use this developer machine's debug certificate.
