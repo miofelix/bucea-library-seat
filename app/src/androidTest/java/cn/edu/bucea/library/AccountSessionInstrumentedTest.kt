@@ -74,12 +74,14 @@ class AccountSessionInstrumentedTest {
         assertEquals(AccessRoute.CAMPUS, store.route)
         val campus = store.save("209999990023", "campus-password", "甲")
         store.route = AccessRoute.WEB_VPN
-        val linked = store.prepareVpn(campus.username, "sso-username", "vpn-password", "")
+        val linked = store.prepareVpn(campus.username, "vpn-password", "")
+        assertEquals(campus.username, linked.vpn?.username)
         assertTrue(AccountStore(context).accounts().single().vpn == null)
         store.saveVpn(linked)
         assertEquals(campus.id, linked.id)
         assertEquals(campus.password, linked.password)
-        val vpnOnly = store.prepareVpn("209999990024", "sso-second", "", "乙")
+        val vpnOnly = store.prepareVpn("209999990024", "", "乙")
+        assertEquals(vpnOnly.username, vpnOnly.vpn?.username)
         assertEquals(1, store.accounts().size)
         store.saveVpn(vpnOnly)
         assertFalse(vpnOnly.summary().hasLibraryPassword)
@@ -88,29 +90,44 @@ class AccountSessionInstrumentedTest {
         assertEquals(2, reopened.accounts().size)
         val first = reopened.accounts().first { it.id == campus.id }
         assertEquals("vpn-password", first.vpn?.password)
-        assertEquals("sso-username", first.summary().vpnUsername)
+        assertTrue(first.summary().hasWebVpn)
         assertFalse(first.toString().contains("password"))
-        assertCiphertext("accounts", listOf("sso-username", "sso-second", "campus-password", "vpn-password"))
+        assertCiphertext("accounts", listOf(campus.username, vpnOnly.username, "campus-password", "vpn-password"))
         reopened.route = AccessRoute.CAMPUS
         val updated = reopened.save(vpnOnly.username, "campus-second", "乙")
         assertEquals(vpnOnly.id, updated.id)
-        assertEquals("sso-second", updated.vpn?.username)
+        assertEquals(vpnOnly.username, updated.vpn?.username)
         assertEquals(AccessRoute.CAMPUS, updated.route)
     }
 
     @Test fun reviewIsEncryptedAccountScopedAndRemovedOnDelete() {
         val store = AccountStore(context)
         store.route = AccessRoute.WEB_VPN
-        val a = store.prepareVpn("209999990030", "one", "", "").also(store::saveVpn)
+        val a = store.prepareVpn("209999990030", "", "").also(store::saveVpn)
         val pending = WebVpnReview("2030-02-11", "SyntheticRoom", "038B", "10:00", "11:00")
         store.saveVpnReview(a.id, pending)
         assertCiphertext("review_vpn_${a.id}", listOf("SyntheticRoom", pending.date, pending.start))
-        val b = store.prepareVpn("209999990031", "two", "", "").also(store::saveVpn)
+        val b = store.prepareVpn("209999990031", "", "").also(store::saveVpn)
         assertNull(store.vpnReview(b.id))
         assertEquals(pending, AccountStore(context).vpnReview(a.id))
         assertTrue(runCatching { store.saveVpnReview(a.id, pending) }.isFailure)
         store.delete(a.id)
         assertNull(AccountStore(context).vpnReview(a.id))
+    }
+
+    @Test fun vpnUsesOneStudentNumberAndRejectsMismatchedNewCredentialsBeforeSaving() {
+        val store = AccountStore(context)
+        store.route = AccessRoute.WEB_VPN
+        val candidate = store.prepareVpn("AB20301234", "sample", "")
+        assertEquals(candidate.username, candidate.vpn?.username)
+        val mismatched = candidate.copy(vpn = requireNotNull(candidate.vpn).copy(username = "AB20301235"))
+        assertTrue(runCatching { store.saveVpn(mismatched) }.isFailure)
+        assertTrue(store.accounts().isEmpty())
+        assertNull(store.activeAccountId)
+        store.saveVpn(candidate)
+        val again = store.prepareVpn(candidate.username, "replacement", "")
+        assertEquals(candidate.id, again.id)
+        assertEquals(candidate, store.accounts().single())
     }
 
     @Test fun webVpnLoginFailuresAndDeletionNeverSelectAnotherStudent() = runBlocking<Unit> {
@@ -119,8 +136,8 @@ class AccountSessionInstrumentedTest {
             val store = AccountStore(context)
             store.route = AccessRoute.WEB_VPN
             store.autoSwitch = true
-            val first = store.prepareVpn("209999990033", "one", "first-fake-password", "甲").also(store::saveVpn)
-            val second = store.prepareVpn("209999990034", "two", "second-fake-password", "乙").also(store::saveVpn)
+            val first = store.prepareVpn("209999990033", "first-fake-password", "甲").also(store::saveVpn)
+            val second = store.prepareVpn("209999990034", "second-fake-password", "乙").also(store::saveVpn)
             val lifecycle = ViewModelStore()
             // A foreground sign-in request is observed without rendering any WebView or contacting the school.
             val vm = MainViewModel(app, store).also { lifecycle.put("fake-vpn-owner", it) }
@@ -158,8 +175,8 @@ class AccountSessionInstrumentedTest {
             val first = store.save("209999990035", "library-example", "甲")
             val second = store.save("209999990036", "library-other", "乙")
             store.route = AccessRoute.WEB_VPN
-            store.saveVpn(store.prepareVpn(second.username, "two", "second-fake-password", ""))
-            store.saveVpn(store.prepareVpn(first.username, "one", "first-fake-password", ""))
+            store.saveVpn(store.prepareVpn(second.username, "second-fake-password", ""))
+            store.saveVpn(store.prepareVpn(first.username, "first-fake-password", ""))
             store.setSignedOut(first.id, true)
             val lifecycle = ViewModelStore()
             val vm = MainViewModel(app, store).also { lifecycle.put("fake-logout", it) }
@@ -213,7 +230,7 @@ class AccountSessionInstrumentedTest {
         withContext(Dispatchers.Main) {
             val store = AccountStore(context)
             store.route = AccessRoute.WEB_VPN
-            val account = store.prepareVpn("209999990032", "demo", "", "").also(store::saveVpn)
+            val account = store.prepareVpn("209999990032", "", "").also(store::saveVpn)
             val fake = requireNotNull(WebVpnSessions.candidate(store, account, "session=synthetic"))
             WebVpnSessions.activate(store, fake)
             val seat = LibrarySeat("123", "038B", "二层内环区", "空闲", true)
@@ -356,7 +373,7 @@ class AccountSessionInstrumentedTest {
     fun unverifiedCookiesAreNeverPersistedAndStaleResponsesCannotReviveExpiredSessions() {
         val store = AccountStore(context)
         store.route = AccessRoute.WEB_VPN
-        val a = store.prepareVpn("209999990025", "one", "vpn-password", "甲").also(store::saveVpn)
+        val a = store.prepareVpn("209999990025", "vpn-password", "甲").also(store::saveVpn)
         val target = "https://https-library-bucea-edu-cn-443.door.bucea.edu.cn/seat/map".toHttpUrl()
         val candidate = requireNotNull(WebVpnSessions.candidate(store, a, "vpn=fake-session"))
         assertEquals("[]", store.cookies("vpn_${a.id}"))
@@ -370,7 +387,7 @@ class AccountSessionInstrumentedTest {
             WebVpnSessions.activate(store, restored)
             WebVpnSessions.expire(store, candidate, mismatch = false)
             assertEquals(restored, WebVpnSessions.active(a))
-            val b = store.prepareVpn("209999990026", "two", "", "乙").also(store::saveVpn)
+            val b = store.prepareVpn("209999990026", "", "乙").also(store::saveVpn)
             assertTrue(runCatching { WebVpnSessions.active(b) }.isFailure)
             assertTrue(WebVpnSessions.candidate(store, b, null) == null)
             store.delete(a.id)
@@ -385,7 +402,7 @@ class AccountSessionInstrumentedTest {
     @Test fun rotatedOrDeletedParentDomainCookiesReplaceTheOriginalWebViewCopy() {
         val store = AccountStore(context)
         store.route = AccessRoute.WEB_VPN
-        val student = store.prepareVpn("209999990037", "demo", "", "").also(store::saveVpn)
+        val student = store.prepareVpn("209999990037", "", "").also(store::saveVpn)
         val map = WebVpnPolicy.MAP.toHttpUrl()
         val candidate = requireNotNull(WebVpnSessions.candidate(store, student, "vpn=initial"))
         try {

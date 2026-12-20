@@ -49,6 +49,7 @@ import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -301,7 +302,6 @@ private fun SessionCard(state: LibraryUiState, account: AccountSummary, onLogin:
             if (state.busy) { CircularProgressIndicator(Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
             Text(when {
                 state.busy -> "正在登录…"
-                state.viaVpn && account.vpnUsername == null -> "绑定 WebVPN"
                 state.viaVpn -> "登录 WebVPN"
                 else -> "登录图书馆"
             })
@@ -315,7 +315,7 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
     onChangePassword: () -> Unit, onLogout: () -> Unit, onCheckCampus: () -> Unit,
     onRename: (String, String) -> Unit, message: String? = null,
     onRoute: ((AccessRoute) -> Unit)? = null,
-    onBindVpn: ((String, String, String, String, Boolean) -> Unit)? = null) {
+    onVpnLogin: ((String, String, String, Boolean) -> Unit)? = null) {
     var editingAccountId by rememberSaveable { mutableStateOf<String?>(null) }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<AccountSummary?>(null) }
@@ -340,7 +340,7 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
         }
         LibrarySectionTitle("已保存的账号", actionLabel = "添加", onAction = { editingAccountId = null; showEditor = true }, actionEnabled = !state.busy)
         if (state.accounts.isEmpty()) LibraryEmptyState("添加第一个账号",
-            if (state.viaVpn) "绑定统一认证账号后即可选座，无需先填写图书馆密码。" else "保存图书馆账号，连接校园网后自动登录。", icon = Icons.Outlined.Person)
+            if (state.viaVpn) "使用学号和学校统一认证密码登录。" else "保存图书馆账号，连接校园网后自动登录。", icon = Icons.Outlined.Person)
         state.accounts.forEach { account ->
             AccountCard(account, selected = account.id == state.activeAccountId, busy = state.busy,
                 viaVpn = state.viaVpn,
@@ -366,14 +366,11 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
     }
     if (showEditor && (editingAccountId == null || editing != null)) {
         val rename = { id: String, label: String -> onRename(id, label); showEditor = false }
-        if (state.viaVpn && onBindVpn != null) {
-            WebVpnBindingSheet(editing, { showEditor = false }, onRename = rename,
-                onBind = { student, login, password, label, remember ->
-                    showEditor = false
-                    onBindVpn(student, login, password, label, remember)
-                })
-        } else AccountEditor(editing, state.busy, { showEditor = false }, onRename = rename,
-            onSave = { username, password, label -> onSave(username, password, label); showEditor = false })
+        AccountEditor(editing, state.route, state.busy, { showEditor = false }, onRename = rename) { username, password, label, remember ->
+            showEditor = false
+            if (state.viaVpn) onVpnLogin?.invoke(username, password, label, remember)
+            else onSave(username, password, label)
+        }
     }
     deleting?.let { account -> BusinessAlertDialog(onDismissRequest = { deleting = null },
         title = { Text("删除保存的账号") }, text = { Text("将从此设备删除 ${account.username} 的登录信息、WebVPN 绑定和收藏。") },
@@ -400,9 +397,8 @@ private fun AccountCard(account: AccountSummary, selected: Boolean, busy: Boolea
                         Text(account.label.ifBlank { "图书馆账号" }, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                             maxLines = if (separateActions) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                         Text(account.username, color = Muted, fontSize = 12.sp)
-                        if (viaVpn) Text(account.vpnUsername?.let { "WebVPN · $it" } ?: "待绑定 WebVPN",
-                            color = Muted, fontSize = 12.sp, overflow = TextOverflow.Ellipsis, maxLines = 2)
-                        else if (!account.hasLibraryPassword) Text("编辑以补填图书馆密码", color = Muted, fontSize = 12.sp)
+                        if (viaVpn && !account.hasWebVpn) Text("尚未登录 WebVPN", color = Muted, fontSize = 12.sp)
+                        if (!viaVpn && !account.hasLibraryPassword) Text("编辑以补填图书馆密码", color = Muted, fontSize = 12.sp)
                     }
                     if (!separateActions) {
                         IconButton(onClick = onEdit, enabled = !busy, modifier = Modifier.size(48.dp)) {
@@ -442,41 +438,96 @@ private fun Avatar(label: String, size: Int) {
     }
 }
 
+/** One protected editor for both routes. The application never copies a password between them. */
 @Composable
-private fun AccountEditor(account: AccountSummary?, busy: Boolean, onDismiss: () -> Unit,
-    onRename: (String, String) -> Unit, onSave: (String, String, String) -> Unit) {
-    // A new saveable registry marks an Activity recreation. Reset credentials in
-    // that new composition while the note draft remains saveable below.
-    val stateRegistry = LocalSaveableStateRegistry.current
-    var username by remember(account?.id, stateRegistry) { mutableStateOf(account?.username.orEmpty()) }
-    var password by remember(account?.id, stateRegistry) { mutableStateOf("") }
-    // Only the note and account ID survive recreation; credentials remain in memory.
+internal fun AccountEditor(
+    account: AccountSummary?, route: AccessRoute, busy: Boolean, onDismiss: () -> Unit,
+    onRename: ((String, String) -> Unit)? = null,
+    onSave: (username: String, password: String, label: String, rememberPassword: Boolean) -> Unit,
+) {
+    val vpn = route == AccessRoute.WEB_VPN
+    val registry = LocalSaveableStateRegistry.current
+    var username by remember(account?.id, registry) { mutableStateOf(account?.username.orEmpty()) }
+    var password by remember(account?.id, route, registry) { mutableStateOf("") }
     var label by rememberSaveable(account?.id) { mutableStateOf(account?.label.orEmpty()) }
-    var visible by remember { mutableStateOf(false) }
-    BusinessSelectionSheet(onDismissRequest = onDismiss, secure = true, title = { Text(if (account == null) "添加图书馆账号" else "编辑账号") }, text = {
+    var visible by remember(account?.id, route, registry) { mutableStateOf(false) }
+    var rememberPassword by remember(account?.id, route, registry) { mutableStateOf(true) }
+    val editing = account != null && onRename != null
+    val renameOnly = editing && password.isEmpty() && (!vpn || label.trim() != account?.label)
+    val validUsername = username.matches(Regex("[A-Za-z0-9]{4,30}"))
+    val validPassword = password.isNotBlank() || (password.isEmpty() && (vpn || renameOnly))
+    val shape = RoundedCornerShape(12.dp)
+    val title = when {
+        editing -> "编辑账号"
+        vpn -> "登录 WebVPN"
+        account != null -> "登录图书馆"
+        else -> "添加图书馆账号"
+    }
+    val passwordLabel = when {
+        vpn -> "统一认证密码"
+        editing && account?.hasLibraryPassword == true -> "密码（留空不修改）"
+        else -> "图书馆密码"
+    }
+    val action = when {
+        renameOnly -> "保存备注"
+        !vpn -> if (editing || account == null) "保存账号" else "保存并登录"
+        password.isEmpty() -> "去学校网页登录"
+        rememberPassword -> "同意并登录"
+        else -> "仅本次登录"
+    }
+    BusinessSelectionSheet(onDismissRequest = onDismiss, secure = true, title = { Text(title) }, text = {
         Column(verticalArrangement = Arrangement.spacedBy(LibrarySpacing.itemGap)) {
             Text(when {
+                vpn && editing -> "WebVPN 使用学校统一认证。修改备注时可将密码留空。"
+                vpn -> "使用学校统一身份认证，密码留空可在学校页面登录。"
                 account == null -> "使用与图书馆网站相同的账号和密码。"
-                !account.hasLibraryPassword -> "补填图书馆密码即可使用校园网直连。已绑定的 WebVPN 账号保持不变。"
+                !account.hasLibraryPassword -> "补填图书馆密码即可使用校园网直连。WebVPN 密码保持不变。"
                 else -> "备注可直接保存。如需更新密码，请填写新密码。"
-            },
-                color = Muted, style = MaterialTheme.typography.bodySmall)
-            OutlinedTextField(username, { username = it.trim() }, label = { Text("学号 / 账号") }, singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), readOnly = account != null, enabled = !busy,
-                modifier = Modifier.fillMaxWidth().pauseUpdatesWhileFocused(), shape = RoundedCornerShape(12.dp))
-            OutlinedTextField(password, { password = it }, label = { Text(if (account == null) "密码" else "密码（留空不修改）") }, singleLine = true,
+            }, color = Muted, style = MaterialTheme.typography.bodySmall)
+            if (account == null) {
+                OutlinedTextField(username, { username = it.trim() }, label = { Text("学号 / 账号") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii), enabled = !busy,
+                    isError = username.isNotEmpty() && !validUsername,
+                    modifier = Modifier.fillMaxWidth().pauseUpdatesWhileFocused(), shape = shape)
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Avatar(account.label.ifBlank { username }, 36)
+                    Text(username, color = Ink, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                }
+            }
+            OutlinedTextField(password, { password = it }, label = { Text(passwordLabel) }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), enabled = !busy,
                 visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = { IconButton(onClick = { visible = !visible }) { Icon(if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                     if (visible) "隐藏密码" else "显示密码") } },
-                modifier = Modifier.fillMaxWidth().pauseUpdatesWhileFocused(), shape = RoundedCornerShape(12.dp))
-            OutlinedTextField(label, { label = it }, label = { Text("备注名（可选）") }, singleLine = true, enabled = !busy,
-                modifier = Modifier.fillMaxWidth().pauseUpdatesWhileFocused(), shape = RoundedCornerShape(12.dp))
+                modifier = Modifier.fillMaxWidth().pauseUpdatesWhileFocused(), shape = shape)
+            if (editing || account == null) {
+                OutlinedTextField(label, { label = it }, label = { Text("备注名（可选）") }, singleLine = true, enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().pauseUpdatesWhileFocused(), shape = shape)
+            }
+            if (vpn && password.isNotBlank()) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(rememberPassword, enabled = !busy,
+                    role = Role.Checkbox, onValueChange = { rememberPassword = it }),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(rememberPassword, onCheckedChange = null)
+                    Text("在本机加密保存统一认证密码", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (vpn && !renameOnly && (password.isNotBlank() || account?.hasWebVpn == true)) {
+                Text(when {
+                    password.isNotBlank() && rememberPassword -> "核对学号后保存，可用于下次自动登录。"
+                    account?.hasWebVpn == true -> "本次登录成功后将移除原有的统一认证密码，图书馆密码保持不变。"
+                    else -> "本次登录不保存密码，会话过期后需重新登录。"
+                }, color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }, confirmButton = {
-        Button(onClick = { if (account != null && password.isEmpty()) onRename(account.id, label.trim()) else onSave(username.trim(), password, label.trim()) },
-            enabled = !busy && username.isNotBlank() && (account != null || password.isNotBlank()), shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.heightIn(min = 48.dp)) { Text(if (account != null && password.isEmpty()) "保存备注" else "保存账号") }
+        Button(onClick = {
+            if (renameOnly) onRename?.invoke(requireNotNull(account).id, label.trim())
+            else onSave(username, password, label.trim(), password.isNotBlank() && rememberPassword)
+        }, enabled = !busy && validUsername && validPassword, shape = shape,
+            modifier = Modifier.heightIn(min = 48.dp)) { Text(action) }
     }, dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } })
 }
 

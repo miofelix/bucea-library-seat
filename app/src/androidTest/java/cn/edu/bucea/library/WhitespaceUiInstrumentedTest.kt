@@ -70,7 +70,7 @@ class WhitespaceUiInstrumentedTest {
                 { route -> state.value = state.value.copy(route = route) }, {})
         }) {
             click(requireNode("A campus failure must leave WebVPN available") { findText("WebVPN") })
-            click(requireNode("First-time binding must work outside the campus") { findText("绑定 WebVPN") })
+            click(requireNode("First-time login must work outside the campus") { findText("登录") })
             assertEquals(1, login.get())
             assertFalse(hasText("登录图书馆"))
             instrumentation.runOnMainSync { state.value = state.value.copy(busy = true) }
@@ -81,19 +81,45 @@ class WhitespaceUiInstrumentedTest {
         }
     }
 
+    @Test fun addingWebVpnNeedsJustOneAccountAndKeepsConsentLocal() {
+        val saved = AtomicReference<String>()
+        val state = accountState().copy(route = AccessRoute.WEB_VPN, accounts = emptyList(),
+            activeAccountId = null, authenticated = false)
+        withFixture("vpn-single-identity", content = {
+            AccountsScreen(state, Modifier, onSave = { _, _, _ -> error("Unexpected campus save") }, onSelect = {},
+                onDelete = {}, onLogin = {}, onChangePassword = {}, onLogout = {}, onCheckCampus = {},
+                onRename = { _, _ -> }, onRoute = {}, onVpnLogin = { username, password, _, remember ->
+                    if (password == "synthetic-password" && !remember) saved.set(username)
+                })
+        }) {
+            click(requireNode("Add an account through the common account editor") { findText("添加") })
+            waitFor("One username, one password and one optional note") {
+                hasText("登录 WebVPN") && nodes().count { it.isEditable } == 3
+            }
+            assertFalse(hasText("统一认证账号（选填）") || hasText("图书馆学号"))
+            val username = nodes().filter { it.isEditable && !it.isPassword }.minBy { bounds(it).top }
+            setField(username, primaryAccount.username)
+            setField(requireNode("Password input") { nodes().firstOrNull { it.isEditable && it.isPassword } }, "synthetic-password")
+            click(findWithScroll("Saving a password is optional") { findText("在本机加密保存统一认证密码") })
+            click(requireNode("The user can decline password storage") { findText("仅本次登录") })
+            waitFor("The single login value reaches the account store") { saved.get() == primaryAccount.username }
+        }
+    }
+
     @Test fun editingOneBindingUsesTheCorrectStudentAndNeverCallsTheLibraryPasswordEditor() {
         val student = AtomicReference<String>()
         val state = accountState().copy(route = AccessRoute.WEB_VPN,
-            accounts = listOf(primaryAccount, secondaryAccount.copy(vpnUsername = "school-second")))
+            accounts = listOf(primaryAccount, secondaryAccount.copy(hasWebVpn = true)))
         withFixture("vpn-accounts", content = {
             AccountsScreen(state, Modifier, onSave = { _, _, _ -> error("Unexpected campus save") }, onSelect = {},
                 onDelete = {}, onLogin = {}, onChangePassword = {}, onLogout = {}, onCheckCampus = {},
-                onRename = { _, _ -> }, onRoute = {}, onBindVpn = { id, login, password, _, remember ->
-                    if (login == "school-second" && password.isEmpty() && !remember) student.set(id)
+                onRename = { _, _ -> }, onRoute = {}, onVpnLogin = { id, password, _, remember ->
+                    if (password.isEmpty() && !remember) student.set(id)
                 })
         }) {
             click(findWithScroll("The second account must be editable") { findDescription("修改 ${secondaryAccount.username}") })
-            waitFor("A bound account must show a separate WebVPN form") { hasText("编辑 WebVPN 绑定") }
+            waitFor("Editing reuses the existing student's account") { hasText("编辑账号") && hasText(secondaryAccount.username) }
+            assertFalse(hasText("统一认证账号（选填）") || hasText("图书馆学号") || hasText("学号 / 账号"))
             click(findWithScroll("An empty password must allow official-page authentication") { findText("去学校网页登录") })
             waitFor("Editing another account must retain that student's identity") { student.get() == secondaryAccount.username }
         }

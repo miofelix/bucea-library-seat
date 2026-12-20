@@ -341,7 +341,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
                 tab == 3 -> AccountsScreen(state.copy(busy = state.busy || seatState.reservationBusy || mutating || accountState.busy),
                     Modifier.padding(padding), viewModel::saveAccount, viewModel::selectAccount, viewModel::deleteAccount, viewModel::login,
                     onRename = viewModel::renameAccount,
-                    onRoute = onRoute, onBindVpn = viewModel::bindVpn,
+                    onRoute = onRoute, onVpnLogin = viewModel::loginVpn,
                     onChangePassword = {
                         accountMessage = "修改密码当前未实现"
                         Toast.makeText(context, "修改密码当前未实现", Toast.LENGTH_SHORT).show()
@@ -354,8 +354,8 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
             }
         }
         if (state.viaVpn && state.vpnBindingRequested && vpnSignIn == null) {
-            WebVpnBindingSheet(state.accounts.firstOrNull { it.id == state.activeAccountId },
-                onDismiss = viewModel::dismissVpnBinding, onBind = viewModel::bindVpn)
+            AccountEditor(state.accounts.firstOrNull { it.id == state.activeAccountId }, state.route,
+                state.busy, onDismiss = viewModel::dismissVpnBinding, onSave = viewModel::loginVpn)
         }
         vpnSignIn?.let { request -> key(request) { WebVpnSignInDialog(request, viewModel) } }
         if (signOutOpen) SignOutDialog(accountState.accountLabel, state.busy,

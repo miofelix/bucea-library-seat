@@ -86,7 +86,7 @@ class LiveWebVpnReadOnlyTest {
             val credentials = readOnce()
             vault.route = AccessRoute.WEB_VPN
             // The actual password is only used by this foreground login, never persisted by this test.
-            val account = vault.prepareVpn(credentials.username, credentials.username, "", "只读验证")
+            val account = vault.prepareVpn(credentials.username, "", "只读验证")
             val cookies = openBrowser(account.copy(vpn = credentials), portalOnly = false)
             DdddOcr(context).use { ocr ->
                 val repo = LibraryRepository(vault, ocr)
@@ -151,7 +151,7 @@ class LiveWebVpnReadOnlyTest {
             withTimeout(25_000) { main.state.first { it.canChooseRoute } }
             withContext(Dispatchers.Main) {
                 main.setRoute(AccessRoute.WEB_VPN)
-                main.bindVpn(login.username, login.username, login.password, fixtureLabel, rememberPassword = false)
+                main.loginVpn(login.username, login.password, fixtureLabel, rememberPassword = false)
             }
             val signedIn = withTimeout(60_000) {
                 main.state.first { it.authenticated || (!it.busy && main.vpnSignIn.value == null) }

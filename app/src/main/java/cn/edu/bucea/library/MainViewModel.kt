@@ -140,7 +140,7 @@ class MainViewModel internal constructor(application: Application, private val s
         val signedOut = account != null && store.isSignedOut(account.id)
         val initial = vpnLoginStep(account, signedOut, explicit, store.autoLogin, triedRestore = false)
         if (initial == VpnLoginStep.BIND) {
-            mutableState.update { it.copy(status = "请绑定学校统一认证账号", authenticated = false,
+            mutableState.update { it.copy(status = "请使用学校统一认证密码登录", authenticated = false,
                 vpnBindingRequested = explicit || promptForBinding) }
             return
         }
@@ -162,10 +162,10 @@ class MainViewModel internal constructor(application: Application, private val s
 
     fun dismissVpnBinding() = mutableState.update { it.copy(vpnBindingRequested = false) }
 
-    fun bindVpn(student: String, username: String, password: String, label: String, rememberPassword: Boolean) {
+    fun loginVpn(username: String, password: String, label: String, rememberPassword: Boolean) {
         if (!state.value.viaVpn || state.value.busy) return
         try {
-            val account = store.prepareVpn(student.trim(), username.trim(), password, label.trim())
+            val account = store.prepareVpn(username.trim(), password, label.trim())
             beginVpnSignIn(account, newBinding = true, rememberPassword = rememberPassword)
         } catch (error: IllegalArgumentException) {
             mutableState.update { it.copy(status = error.message ?: "请检查账号信息") }
