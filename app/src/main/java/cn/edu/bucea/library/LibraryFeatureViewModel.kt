@@ -84,6 +84,8 @@ class LibraryFeatureViewModel internal constructor(
     private var requestedRoom: Pair<String, String?>? = null
     private var optionsReadFailed = false
     private var selectedDate: String? = null
+    internal var vpnDraft: WebVpnDraft? = null
+        private set
     private val extensionState = MutableStateFlow<List<LibraryOption>>(emptyList())
     val extensionTimes = extensionState.asStateFlow()
     private val mutationState = MutableStateFlow(false)
@@ -97,6 +99,8 @@ class LibraryFeatureViewModel internal constructor(
 
     fun bindAccount(id: String?, loggedIn: Boolean) {
         val route = accounts.route
+        if (route != AccessRoute.WEB_VPN || id != vpnDraft?.accountId ||
+            (id != null && accounts.isSignedOut(id))) vpnDraft = null
         if (boundAccountId == id && authenticated == loggedIn && boundRoute == route) {
             val label = accounts.accounts().find { it.id == id }?.let {
                 if (it.label.isBlank()) it.username else "${it.label} · ${it.username}"
@@ -338,7 +342,9 @@ class LibraryFeatureViewModel internal constructor(
         if (hubState.value.section == HubSection.FAVORITES) refreshHub()
     }
 
-    fun selectSeat(seat: NativeSeat) {
+    fun selectSeat(seat: NativeSeat) = selectSeat(seat, null)
+
+    private fun selectSeat(seat: NativeSeat, draft: WebVpnDraft?) {
         if (searchState.value.reservationBusy) return
         if (!seat.available) {
             searchState.update { it.copy(error = "该座位当前不可预约，请刷新后选择其他座位") }
@@ -360,11 +366,24 @@ class LibraryFeatureViewModel internal constructor(
             reservationOutcomeUncertain = false) }
         timesJob = viewModelScope.launch {
             try {
-                val result = functions.startTimes(account(), seat.id, onDate)
+                val current = account()
+                val result = functions.startTimes(current, seat.id, onDate)
+                val start = draft?.validStart(result)
+                val ends = start?.let { functions.endTimes(current, seat.id, onDate, it) }
+                val end = ends?.let { draft.validEnd(start, it) }
                 currentCoroutineContext().ensureActive()
+                val message = when {
+                    result.verificationRequired -> result.message
+                    ends?.verificationRequired == true -> ends.message
+                    draft == null -> result.message
+                    draft.start != start || draft.end != end -> "原时段已变化，请重新选择并确认"
+                    else -> "已重新登录并核对座位与时段，请再次确认预约"
+                }
                 searchState.update { it.copy(startOptions = result.options.map { option -> SeatOption(option.value, option.label) },
-                    status = result.message.ifBlank { null }, verificationRequired = result.verificationRequired,
-                    verificationUserId = result.verificationUserId) }
+                    selectedStart = start, selectedEnd = end,
+                    endOptions = ends?.options.orEmpty().map { option -> SeatOption(option.value, option.label) },
+                    status = message.ifBlank { null }, verificationRequired = result.verificationRequired || ends?.verificationRequired == true,
+                    verificationUserId = ends?.verificationUserId ?: result.verificationUserId) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { currentCoroutineContext().ensureActive(); searchState.update { it.copy(error = repository.userMessage(e)) } }
             finally { if (coroutineContext[Job]?.isActive == true) searchState.update { it.copy(reservationBusy = false) } }
@@ -618,9 +637,35 @@ class LibraryFeatureViewModel internal constructor(
 
     fun selectMappedSeat(seat: LibrarySeat, onDate: String) {
         if (searchState.value.reservationBusy || !seat.available) return
+        vpnDraft = null
         backendSeats[seat.id] = seat
         searchState.update { it.copy(filters = it.filters + ("onDate" to onDate)) }
         selectSeat(nativeSeat(seat))
+    }
+
+    /** Called once the pending read or reservation has ended. A dispatched POST is never a draft. */
+    internal fun rememberVpnSelection(map: NativeMapState) {
+        val state = searchState.value
+        if (!authenticated || !viaVpn || state.reservationBusy || state.reservationOutcomeUncertain) return
+        val id = boundAccountId ?: return
+        val seat = state.selectedSeat ?: return
+        val date = selectedDate ?: return
+        val layout = map.layout ?: return
+        if (map.filters["onDate"] != date || layout.cells.none { it.seat?.id == seat.id && !it.localOnly }) return
+        vpnDraft = WebVpnDraft(id, date, layout.roomId, layout.roomName, seat.id, seat.name, state.selectedStart, state.selectedEnd)
+    }
+
+    internal fun resumeVpnSelection(draft: WebVpnDraft, map: NativeMapState) {
+        if (vpnDraft !== draft || !authenticated || !viaVpn || boundAccountId != draft.accountId) return
+        vpnDraft = null
+        val seat = draft.recheck(account(), map)
+        if (seat == null) {
+            feedbackEvents.trySend("原日期或座位已不可用，请重新选择")
+            return
+        }
+        backendSeats[seat.id] = seat
+        searchState.update { it.copy(filters = it.filters + ("onDate" to draft.date)) }
+        selectSeat(nativeSeat(seat), draft)
     }
 
     fun verificationCompleted(proof: VerificationProof, resumeSearch: Boolean = true) {

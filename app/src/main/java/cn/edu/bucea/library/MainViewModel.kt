@@ -26,6 +26,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     internal val vpnSignIn = pendingVpn.asStateFlow()
     private var operation: Job? = null
     private var explicitlySignedOut = false
+    private var lastRenewal: Pair<String?, Long>? = null
 
     init {
         try { syncAccounts(); refresh() }
@@ -201,6 +202,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun renewVpn() {
         if (!state.value.viaVpn || !state.value.vpnExpired) return
         mutableState.update { it.copy(vpnExpired = false, authenticated = false, overview = null) }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val id = state.value.activeAccountId
+        // A repeated expiry immediately after renewal is a failed handoff, not another login request.
+        if (lastRenewal?.let { it.first == id && now - it.second < 60_000L } == true) {
+            mutableState.update { it.copy(status = "WebVPN 会话再次失效，请手动登录或切回校园网") }
+            return
+        }
+        lastRenewal = id to now
         refresh()
     }
 
