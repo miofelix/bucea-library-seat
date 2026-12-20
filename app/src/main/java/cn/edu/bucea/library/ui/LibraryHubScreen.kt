@@ -106,6 +106,8 @@ data class LibraryHubState(
     val detailsError: String? = null,
     val actionMessage: String = "",
     val requiresLibraryWifi: Boolean = false,
+    val reviewMessage: String? = null,
+    val reviewReady: Boolean = false,
 )
 
 /** The hub shares the server-backed time picker without leaving its current destination. */
@@ -142,6 +144,7 @@ fun LibraryHubScreen(
     onLocateRecord: ((HubRecord) -> Unit)? = null,
     viaVpn: Boolean = false,
     routeSelector: (@Composable () -> Unit)? = null,
+    onReviewChecked: () -> Unit = {},
 ) {
     var confirmingAction by remember(state.currentStatus, state.currentDetails, state.requiresLibraryWifi) { mutableStateOf<HubAction?>(null) }
     var removingFavorite by remember(state.section) { mutableStateOf<HubFavorite?>(null) }
@@ -189,6 +192,18 @@ fun LibraryHubScreen(
                 refreshDescription = "刷新预约与座位", refreshEnabled = !state.loading)
         }
         if (routeSelector != null) item(key = "route") { routeSelector() }
+        if (viaVpn) state.reviewMessage?.let { summary ->
+            item(key = "webvpn-review") {
+                LibraryCard(highlighted = true) {
+                    Text(summary, color = Ink, fontWeight = FontWeight.Medium, lineHeight = 22.sp)
+                    if (state.reviewReady && !state.loading && state.error == null) {
+                        Text("请对照日期、区域、座位和时段。确认前，应用不会再次提交预约。",
+                            color = Muted, fontSize = 12.sp, lineHeight = 20.sp)
+                        TextButton(onClick = onReviewChecked) { Text("我已核对记录") }
+                    }
+                }
+            }
+        }
         if (viaVpn) item(key = "limits") { WebVpnLimits() }
         else item(key = "sections") {
             HubSectionSwitch(state.section, !state.loading, onSection)

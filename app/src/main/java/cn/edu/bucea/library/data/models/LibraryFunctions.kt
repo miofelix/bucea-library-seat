@@ -88,6 +88,7 @@ data class ReservationResult(
     val receipt: ReservationReceipt? = null,
     /** The school refused this action because it requires the library's network. */
     val requiresLibraryWifi: Boolean = false,
+    val outcomeUncertain: Boolean = false,
 )
 
 /** Validated server schedule; absent or ambiguous fields remain unknown. */

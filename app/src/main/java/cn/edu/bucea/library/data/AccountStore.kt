@@ -129,6 +129,7 @@ class AccountStore(context: Context) {
         writeAccounts(remaining)
         clearCookies(id)
         WebVpnSessions.clear(this, id)
+        clearVpnReview(id)
         check(preferences.edit().remove("signed_out_$id").commit())
         if (activeAccountId == id) activeAccountId = remaining.firstOrNull()?.id
     }
@@ -150,6 +151,24 @@ class AccountStore(context: Context) {
     fun cookies(id: String): String = read("cookies_$id") ?: "[]"
     fun saveCookies(id: String, json: String) = write("cookies_$id", json)
     fun clearCookies(id: String) { preferences.edit().remove("cookies_$id").commit() }
+
+    internal fun vpnReview(id: String): WebVpnReview? {
+        val data = JSONObject(read("review_vpn_$id") ?: return null)
+        return WebVpnReview(data.getString("date"), data.getString("room"), data.getString("seat"),
+            data.getString("start"), data.getString("end"), data.optBoolean("accepted"))
+    }
+
+    /** Save before dispatch so even process death leads to history first on the next login. */
+    internal fun saveVpnReview(id: String, review: WebVpnReview) {
+        check(route == AccessRoute.WEB_VPN && id == activeAccountId && !isSignedOut(id)) { "当前登录已切换，请重新选择" }
+        write("review_vpn_$id", JSONObject().put("date", review.date).put("room", review.room)
+            .put("seat", review.seat).put("start", review.start).put("end", review.end)
+            .put("accepted", review.accepted).toString())
+    }
+
+    internal fun clearVpnReview(id: String) {
+        check(preferences.edit().remove("review_vpn_$id").commit()) { "无法更新核对状态，请检查设备存储空间" }
+    }
 
     fun isSignedOut(id: String): Boolean = preferences.getBoolean("signed_out_$id", false)
     fun setSignedOut(id: String, signedOut: Boolean) {

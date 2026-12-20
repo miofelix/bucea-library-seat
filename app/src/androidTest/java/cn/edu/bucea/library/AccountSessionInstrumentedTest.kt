@@ -1,11 +1,20 @@
 package cn.edu.bucea.library
 
+import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.lifecycle.ViewModelStore
+import cn.edu.bucea.library.data.LibraryFunctionsRepository
+import cn.edu.bucea.library.data.VpnLoginRequired
+import cn.edu.bucea.library.data.WebVpnReview
+import cn.edu.bucea.library.data.models.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import cn.edu.bucea.library.data.AccountStore
 import cn.edu.bucea.library.data.AccessRoute
 import cn.edu.bucea.library.data.SessionCookieJar
@@ -16,6 +25,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -83,6 +93,153 @@ class AccountSessionInstrumentedTest {
         assertEquals(vpnOnly.id, updated.id)
         assertEquals("sso-second", updated.vpn?.username)
         assertEquals(AccessRoute.CAMPUS, updated.route)
+    }
+
+    @Test fun reviewIsEncryptedAccountScopedAndRemovedOnDelete() {
+        val store = AccountStore(context)
+        store.route = AccessRoute.WEB_VPN
+        val a = store.prepareVpn("209999990030", "one", "", "").also(store::saveVpn)
+        val pending = WebVpnReview("2030-02-11", "SyntheticRoom", "038B", "10:00", "11:00")
+        store.saveVpnReview(a.id, pending)
+        assertCiphertext("review_vpn_${a.id}", listOf("SyntheticRoom", pending.date, pending.start))
+        val b = store.prepareVpn("209999990031", "two", "", "").also(store::saveVpn)
+        assertNull(store.vpnReview(b.id))
+        assertEquals(pending, AccountStore(context).vpnReview(a.id))
+        assertTrue(runCatching { store.saveVpnReview(a.id, pending) }.isFailure)
+        store.delete(a.id)
+        assertNull(AccountStore(context).vpnReview(a.id))
+    }
+
+    @Test fun vpnSelectionRechecksTimesAndRequiresAnotherExplicitConfirmationAfterRenewal() =
+        runBookingFixture("renew")
+
+    @Test fun vpnTimeoutSurvivesViewModelRecreationAndNeverReplaysThePost() =
+        runBookingFixture("timeout")
+
+    @Test fun vpnLoginPageAfterPostLeadsOnlyToHistory() = runBookingFixture("expired")
+
+    @Test fun anExplicitRefusalDoesNotGetReportedAsAnUncertainOrSuccessfulBooking() =
+        runBookingFixture("refused")
+
+    /** Real Android view model and vault, fully synthetic transport, no school network access. */
+    private fun runBookingFixture(scenario: String) = runBlocking<Unit> {
+        withContext(Dispatchers.Main) {
+            val store = AccountStore(context)
+            store.route = AccessRoute.WEB_VPN
+            val account = store.prepareVpn("209999990032", "demo", "", "").also(store::saveVpn)
+            val fake = requireNotNull(WebVpnSessions.candidate(store, account, "session=synthetic"))
+            WebVpnSessions.activate(store, fake)
+            val seat = LibrarySeat("123", "038B", "二层内环区", "空闲", true)
+            val date = "2030-02-11"
+            var posts = 0
+            var starts = 0
+            var historyReads = 0
+            var failPreparation = scenario == "renew"
+            val actions = LibraryFunctionsRepository({ _, path ->
+                when (path.substringBefore('?')) {
+                    "/freeBook/ajaxGetTime" -> { starts++; """<a time="600">10:00</a>""" }
+                    "/apiExtend/getEndTime" -> """<a time="660">11:00</a>"""
+                    "/self" -> {
+                        if (failPreparation) throw VpnLoginRequired()
+                        """<input id="sysUsername" value="${account.username}">
+                            <form id="reserveForm" method="post" action="/seat/apiExtend/resSpecial">
+                            <input type="hidden" name="SYNCHRONIZER_TOKEN" value="fake-one-use">
+                            <input type="hidden" name="SYNCHRONIZER_URI" value="/seat/self"></form>"""
+                    }
+                    "/history" -> {
+                        historyReads++
+                        if (scenario != "renew") """<div class="myReserveList"></div>"""
+                        else """<div class="myReserveList"><dl><dt>$date</dt>
+                           <dd>时间：10:00 - 11:00</dd><dd>位置：二层内环区 038B号座位</dd>
+                           <dd><span class="normal">待签到</span></dd></dl></div>"""
+                    }
+                    else -> error("Unexpected read")
+                }
+            }, { _, path, fields ->
+                posts++
+                assertEquals("/apiExtend/resSpecial", path)
+                assertEquals("038B", store.vpnReview(account.id)?.seat)
+                assertEquals("123", fields["seat"])
+                when (scenario) {
+                    "timeout" -> throw java.net.SocketTimeoutException()
+                    "expired" -> """<form action="/seat/auth/signIn"></form>"""
+                    "refused" -> """<div class="errors">座位已被预约</div>"""
+                    else -> "<p>预约成功</p>"
+                }
+            })
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val scope = ViewModelStore()
+            fun viewModel() = LibraryFeatureViewModel(app, null, store, actions).also {
+                scope.put("fake-vpn", it)
+                it.bindAccount(account.id, true)
+            }
+            try {
+                var vm = viewModel()
+                fun select() {
+                    vm.selectMappedSeat(seat, date)
+                    vm.selectStart("600")
+                    vm.selectEnd("660")
+                    assertEquals("660", vm.search.value.selectedEnd)
+                }
+                select()
+                assertEquals(0, posts)
+                vm.confirmReservation()
+                if (scenario == "refused") {
+                    assertEquals(1, posts)
+                    assertFalse(vm.reviewRequested.value)
+                    assertEquals("座位已被预约", vm.search.value.status)
+                    assertNull(store.vpnReview(account.id))
+                    return@withContext
+                }
+                if (scenario == "renew") {
+                    assertEquals(0, posts)
+                    assertNull(store.vpnReview(account.id))
+                    val layout = NativeRoomLayout("2", seat.room, 1, 1, listOf(NativeMapCell(0, 0, seat = seat)))
+                    val map = NativeMapState(filters = mapOf("onDate" to date), layout = layout,
+                        options = NativeMapOptions(dates = listOf(LibraryOption(date, date))))
+                    vm.rememberVpnSelection(map)
+                    vm.bindAccount(account.id, false)
+                    val draft = requireNotNull(vm.vpnDraft)
+                    vm.bindAccount(account.id, true)
+                    failPreparation = false
+                    vm.resumeVpnSelection(draft, map)
+                    assertEquals("660", vm.search.value.selectedEnd)
+                    assertTrue(starts >= 3)
+                    assertEquals(0, posts)
+                    vm.confirmReservation()
+                }
+                assertEquals(1, posts)
+                assertTrue(vm.reviewRequested.value)
+                assertNull(vm.search.value.selectedSeat)
+                assertNull(vm.vpnDraft)
+                vm.confirmReservation()
+                assertEquals(1, posts)
+                vm = viewModel()
+                assertTrue(vm.reviewRequested.value)
+                vm.reviewOpened()
+                vm.refreshHub()
+                assertEquals(1, historyReads)
+                assertTrue(vm.hub.value.actions.isEmpty())
+                if (scenario == "renew") {
+                    assertTrue(vm.hub.value.reviewMessage.orEmpty().contains("核对成功"))
+                    assertFalse(vm.hub.value.reviewReady)
+                } else {
+                    assertTrue(vm.hub.value.reviewReady)
+                    assertTrue(vm.hub.value.reviewMessage.orEmpty().contains("待核对"))
+                    select()
+                    vm.confirmReservation()
+                    assertTrue(vm.reviewRequested.value)
+                    vm.reviewOpened()
+                    vm.refreshHub()
+                    vm.acknowledgeReview()
+                }
+                assertNull(store.vpnReview(account.id))
+                assertEquals(1, posts)
+            } finally {
+                scope.clear()
+                WebVpnSessions.release()
+            }
+        }
     }
 
     @Test

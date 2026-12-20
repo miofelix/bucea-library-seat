@@ -17,17 +17,32 @@ import okhttp3.Headers
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.Response
+import okio.BufferedSink
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class FailureKind { NETWORK, CREDENTIALS, CAPTCHA, PROTOCOL }
 class LoginFailure(val kind: FailureKind, override val message: String) : IOException(message)
 data class CaptchaChallenge(val fields: Map<String, String>, val id: String, val image: ByteArray)
 data class LoginResult(val overview: LibraryOverview)
+
+/** Disable HTTP follow-up replays as well as connection retries for WebVPN form submissions. */
+internal class SingleSubmissionBody(private val form: FormBody) : RequestBody() {
+    private val written = AtomicBoolean(false)
+    override fun contentType() = form.contentType()
+    override fun contentLength() = form.contentLength()
+    override fun isOneShot() = true
+    override fun writeTo(sink: BufferedSink) {
+        if (!written.compareAndSet(false, true)) throw IOException("操作已发出，请核对结果")
+        form.writeTo(sink)
+    }
+}
 
 /** Only these GETs may recover a stale connection; mutation and unknown paths fail once. */
 internal object LibraryReadPolicy {
@@ -201,7 +216,7 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
     private suspend fun vpnExchange(account: SavedAccount, session: WebVpnSessions.Session,
         path: String, form: FormBody? = null, newBinding: Boolean = false): String {
         val method = if (form == null) "GET" else "POST"
-        val request = Request.Builder().url(WebVpnPolicy.url(path, method)).method(method, form).build()
+        val request = Request.Builder().url(WebVpnPolicy.url(path, method)).method(method, form?.let(::SingleSubmissionBody)).build()
         val client = vpnClient.newBuilder().cookieJar(session.jar).build()
         return try {
             val text = execute(client, request, route = AccessRoute.WEB_VPN)

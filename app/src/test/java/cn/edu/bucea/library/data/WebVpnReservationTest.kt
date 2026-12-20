@@ -1,0 +1,103 @@
+package cn.edu.bucea.library.data
+
+import cn.edu.bucea.library.data.models.*
+import kotlinx.coroutines.test.runTest
+import okhttp3.FormBody
+import okio.Buffer
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+
+class WebVpnReservationTest {
+    private val account = SavedAccount("example", "student1", "", "", WebVpnCredentials("sso", ""), AccessRoute.WEB_VPN)
+    private val day = "2030-01-15"
+    private val selection = ReservationSelection(day, LibrarySeat("12", "038B", "二层内环区", "空闲", true),
+        LibraryOption("540", "09:00"), LibraryOption("600", "10:00"))
+    private val form = """
+        <input id="sysUsername" value="student1">
+        <form id="reserveForm" method="post" action="/seat/apiExtend/resSpecial">
+        <input type="hidden" name="SYNCHRONIZER_TOKEN" value="example-token">
+        <input type="hidden" name="SYNCHRONIZER_URI" value="/seat/self"></form>"""
+    private val active = LibraryHistoryItem("one", "预约", listOf("位置：大兴图书馆 二层内环区 038B号座位"), "待签到",
+        schedule = ReservationSchedule(day, "09:00", "10:00"))
+
+    @Test fun theTransportCannotSerializeTheSameSubmissionTwice() {
+        val form = FormBody.Builder().add("date", day).add("seat", "12").build()
+        val body = SingleSubmissionBody(form)
+        assertTrue(body.isOneShot())
+        assertEquals(form.contentType(), body.contentType())
+        val wire = Buffer()
+        body.writeTo(wire)
+        assertEquals(form.contentLength(), wire.size)
+        assertThrows(IOException::class.java) { body.writeTo(wire) }
+        assertEquals("date=$day&seat=12", wire.readUtf8())
+    }
+
+    @Test fun onlyAnUnambiguousActiveHistoryEntryCanConfirmTheSpecificBooking() {
+        val review = WebVpnReview.from(selection)
+        assertTrue(review.confirmedBy(listOf(active)))
+        assertTrue(review.confirmedBy(listOf(active.copy(details = listOf("位置：二层内环区", "座位号：038B")))))
+        assertFalse(review.confirmedBy(listOf(active, active.copy(id = "two"))))
+        assertFalse(review.confirmedBy(emptyList()))
+        for (wrong in listOf(
+            active.copy(status = "已取消"), active.copy(status = "结束使用"), active.copy(status = ""),
+            active.copy(schedule = active.schedule.copy(date = "2030-01-16")),
+            active.copy(schedule = active.schedule.copy(begin = "10:00")),
+            active.copy(schedule = active.schedule.copy(end = "11:00")),
+            active.copy(details = listOf("位置：二层内环区 038号座位")),
+            active.copy(details = listOf("位置：二层内环区 1038B号座位")),
+            active.copy(details = listOf("位置：十二层内环区 038B号座位")),
+            active.copy(details = listOf("位置：二层内环区", "凭证号：038B")),
+            active.copy(details = listOf("位置：二层内环区 038B号", "座位：023A")),
+        )) assertFalse(review.confirmedBy(listOf(wrong)))
+        assertFalse(WebVpnReview.from(selection.copy(start = LibraryOption("now", "现在"))).confirmedBy(listOf(active)))
+    }
+
+    @Test fun anUnverifiedFormNeverReachesTheDispatchCallback() = runTest {
+        for (bad in listOf(form.replace("student1", "student2"), form.replace("sysUsername", "other"),
+            form.replace("/seat/self", "/seat/other"), form.replace("example-token", ""),
+            form.replace("method=\"post\"", "method=\"get\""), form + form,
+            form.replace("action=\"/seat", "action=\"https://invalid.example/seat"))) {
+            var sent = false
+            val repo = LibraryFunctionsRepository({ _, _ -> bad }, { _, _, _ -> error("No writes allowed") })
+            val failure = runCatching { repo.reserve(account, repo.prepareReservation(account, selection)) { sent = true } }
+            assertTrue(failure.isFailure)
+            assertFalse(sent)
+        }
+    }
+
+    @Test fun aMockedSuccessfulSubmissionIsCheckedAgainstHistoryWithoutAnotherPost() = runTest {
+        val actions = mutableListOf<String>()
+        val repo = LibraryFunctionsRepository({ _, path ->
+            actions.add(path)
+            when (path) {
+                "/self" -> form
+                "/history?type=SEAT" -> """<div class="myReserveList"><dl><dt>$day</dt>
+                    <dd>时间：09:00 - 10:00</dd><dd>位置：二层内环区 038B号座位</dd>
+                    <dd><span class="normal">待签到</span></dd></dl></div>"""
+                else -> error("Unexpected read")
+            }
+        }, { _, path, fields ->
+            actions.add(path)
+            assertEquals(listOf(day, "12", "540", "600"), listOf("date", "seat", "start", "end").map(fields::get))
+            "<p>预约成功</p>"
+        })
+        val prepared = repo.prepareReservation(account, selection)
+        val result = repo.reserve(account, prepared) { actions.add("before-dispatch") }
+        assertTrue(result.success)
+        assertFalse(result.outcomeUncertain)
+        assertTrue(WebVpnReview.from(selection).confirmedBy(repo.history(account).items))
+        assertEquals(listOf("/self", "before-dispatch", "/apiExtend/resSpecial", "/history?type=SEAT"), actions)
+        assertTrue(runCatching { repo.reserve(account, prepared) { fail() } }.isFailure)
+        assertEquals(4, actions.size)
+    }
+
+    @Test fun unexpectedHtmlCannotBeMistakenForSuccessOrAConfirmedRejection() {
+        fun result(body: String) = LibraryFunctionsRepository.parseReservationResult(LibraryHtml.parse(body))
+        assertTrue(result("<html><body>Please wait</body></html>").outcomeUncertain)
+        assertTrue(result("<div id='msgBoxDIV'><span class='msg'>正在处理</span></div>").outcomeUncertain)
+        val refused = result("<div class='errors'>该座位已被预约</div>")
+        assertFalse(refused.success)
+        assertFalse(refused.outcomeUncertain)
+    }
+}

@@ -281,6 +281,8 @@ class LibraryFunctionsRepository(
 
     suspend fun prepareReservation(account: SavedAccount, selection: ReservationSelection): PreparedReservation {
         val document = authenticatedPage(account, "/self")
+        if (account.route == AccessRoute.WEB_VPN &&
+            document.select("#sysUsername").singleOrNull()?.attr("value") != account.username) throw VpnIdentityMismatch()
         val form = document.selectFirst("form#reserveForm[action]")?.takeIf {
             LibraryHtml.schoolPath(it.attr("action")) in setOf("/selfRes", "/apiExtend/resSpecial") && it.attr("method").equals("post", true)
         }
@@ -288,6 +290,12 @@ class LibraryFunctionsRepository(
         val fields = form.select("input[type=hidden][name]").associate { it.attr("name") to it.attr("value") }
         if (fields["SYNCHRONIZER_TOKEN"].isNullOrBlank())
             throw LoginFailure(FailureKind.PROTOCOL, "预约页面缺少校验令牌，请重试")
+        if (account.route == AccessRoute.WEB_VPN && (document.select("form#reserveForm").size != 1 ||
+                form.select("input[name=SYNCHRONIZER_TOKEN]").size != 1 ||
+                form.select("input[name=SYNCHRONIZER_URI]").size != 1 ||
+                fields["SYNCHRONIZER_URI"] !in setOf("/self", "/seat/self"))) {
+            throw LoginFailure(FailureKind.PROTOCOL, "无法确认 WebVPN 预约表单，请切回校园网直连")
+        }
         val scripts = document.select("script").joinToString("\n") { it.data() }
         // Verification-enabled installations require a server-validated native challenge.
         val verification = scripts.contains(Regex("""reservationCaptcha[^\n]*(?:\.html|\.append|captcha|Captcha)""")) ||
@@ -297,7 +305,7 @@ class LibraryFunctionsRepository(
     }
 
     /** Call only after the user confirms the displayed seat, date and times. */
-    suspend fun reserve(account: SavedAccount, reservation: PreparedReservation): ReservationResult {
+    suspend fun reserve(account: SavedAccount, reservation: PreparedReservation, onDispatch: () -> Unit = {}): ReservationResult {
         require(!reservation.verificationRequired || !reservation.verificationAuthId.isNullOrBlank()) { "请先完成预约图片验证" }
         require(reservation.accountId == account.id) { "账号已切换，请重新选择座位" }
         require(reservation.route == account.route) { "访问方式已切换，请重新选择座位" }
@@ -316,8 +324,9 @@ class LibraryFunctionsRepository(
             "start" to selection.start.value, "end" to selection.end.value) +
             reservation.verificationAuthId?.let { mapOf("authid" to it) }.orEmpty()
         val token = requireNotNull(fields["SYNCHRONIZER_TOKEN"])
-        markSubmitted(account.id, "reserve", token)
         require(reservation.actionPath in setOf("/selfRes", "/apiExtend/resSpecial")) { "预约接口无效，请重新选择座位" }
+        markSubmitted(account.id, "reserve", token)
+        onDispatch()
         val response = post(account, reservation.actionPath, fields)
         val document = LibraryHtml.parse(response)
         if (LibraryHtml.isLoginPage(document))
@@ -548,7 +557,9 @@ class LibraryFunctionsRepository(
             val explicitFailure = document.select(".errors, .error, .alert-danger").any { it.text().isNotBlank() }
             val confirmed = !explicitFailure && !inactiveReceipt && ((activeReceipt && !message.contains("失败")) || message in successMessages)
             if (receipt != null && confirmed && message == "已提交预约，请在我的预约中确认结果") message = "预约成功"
-            return ReservationResult(confirmed, message, receipt)
+            val unknown = !confirmed && !explicitFailure && !inactiveReceipt &&
+                listOf("失败", "已满", "不可预约", "无法预约", "不能预约", "已被预约", "已被占用", "冲突").none { it in message }
+            return ReservationResult(confirmed, message, receipt, outcomeUncertain = unknown)
         }
     }
 }

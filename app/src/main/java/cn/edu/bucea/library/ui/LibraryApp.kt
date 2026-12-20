@@ -77,6 +77,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
     val vpnSignIn by viewModel.vpnSignIn.collectAsStateWithLifecycle()
     val seatState by features.search.collectAsStateWithLifecycle()
     val hubState by features.hub.collectAsStateWithLifecycle()
+    val reviewRequested by features.reviewRequested.collectAsStateWithLifecycle()
     val favoriteSeatIds by features.favoriteSeatIds.collectAsStateWithLifecycle()
     val regionState by regions.state.collectAsStateWithLifecycle()
     val extensionOptions by features.extensionTimes.collectAsStateWithLifecycle()
@@ -173,7 +174,13 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
             vpnOpened = false
         } else if (state.viaVpn && !vpnOpened) {
             vpnOpened = true
-            tab = 1
+            tab = if (features.reviewRequested.value) 2 else 1
+        }
+    }
+    LaunchedEffect(reviewRequested, state.authenticated, state.vpnExpired, seatState.reservationBusy) {
+        if (state.viaVpn && state.authenticated && reviewRequested && !state.vpnExpired && !seatState.reservationBusy) {
+            tab = 2
+            features.reviewOpened()
         }
     }
     val activeAccountLabel = state.accounts.firstOrNull { it.id == state.activeAccountId }?.label
@@ -184,7 +191,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
     LaunchedEffect(tab, showingLayout, state.activeAccountId, state.authenticated, state.route) {
         if (state.authenticated && tab == 1 && !showingLayout) features.loadSearch()
         if (state.authenticated && tab == 2) features.refreshHub()
-        if (mapVisible) refreshMap()
+        if (mapVisible && !features.reviewRequested.value) refreshMap()
     }
     LaunchedEffect(tab, state.activeAccountId, state.authenticated, state.busy,
         mutating, seatState.reservationBusy, accountState.busy, lifecycleState, refreshRegionsAfterSync) {
@@ -321,6 +328,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
                     viaVpn = state.viaVpn,
                     routeSelector = { AccessRouteSelector(state.route,
                         !state.busy && !seatState.reservationBusy && !mutating && !accountState.busy, onRoute) },
+                    onReviewChecked = features::acknowledgeReview,
                     onLocateSeat = if (state.viaVpn) null else locateReservation,
                     onLocateRecord = if (state.viaVpn) null else { record -> features.locateRecord(record, locateReservation) },
                     favoriteBooking = if (state.viaVpn) null else FavoriteBookingActions(seatState, features::selectFavoriteDate, features::refreshSearch,
