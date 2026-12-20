@@ -43,7 +43,8 @@ internal class IsolatedUpdateEnvironment {
     )) { "Android PackageManager cannot parse ${file.name}" }
 
     fun fixture(name: String = "valid"): File = File(root, "$name.apk").also { output ->
-        if (!output.exists()) instrumentation.context.assets.open("update-fixtures/$name.apk").use { input ->
+        val dir = if (target.packageName == "cn.edu.bucea.library.sandbox.instrumented") "update-fixtures/qa" else "update-fixtures"
+        if (!output.exists()) instrumentation.context.assets.open("$dir/$name.apk").use { input ->
             output.outputStream().use { stream -> input.copyTo(stream) }
         }
     }

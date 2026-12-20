@@ -23,11 +23,17 @@ def main() -> None:
                         default=Path.home() / ".android/debug.keystore")
     parser.add_argument("--output", type=Path,
                         default=Path("app/src/androidTest/assets/update-fixtures"))
+    parser.add_argument("--isolated-qa", action="store_true",
+                        help="Build fixtures for -PisolatedDebug=qa in a separate subdirectory")
     args = parser.parse_args()
     if not args.keystore.is_file():
         raise SystemExit("Existing application signing keystore is required")
     build_tools = args.sdk / "build-tools/35.0.0"
     platform = args.sdk / "platforms/android-35/android.jar"
+    target = "cn.edu.bucea.library"
+    if args.isolated_qa:
+        target += ".sandbox.instrumented"
+        args.output = args.output / "qa"
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="bucea-update-fixtures-") as directory:
         work = Path(directory)
@@ -36,10 +42,10 @@ def main() -> None:
             "-storepass", "android", "-keypass", "android", "-keyalg", "RSA",
             "-validity", "365", "-dname", "CN=Updater Test Fixture", "-noprompt")
         for name, package, debuggable, key in [
-            ("valid", "cn.edu.bucea.library", False, args.keystore),
+            ("valid", target, False, args.keystore),
             ("wrong-package", "cn.edu.bucea.update.fixture", False, args.keystore),
-            ("wrong-signature", "cn.edu.bucea.library", False, alternate),
-            ("debuggable", "cn.edu.bucea.library", True, args.keystore),
+            ("wrong-signature", target, False, alternate),
+            ("debuggable", target, True, args.keystore),
         ]:
             source = work / name
             source.mkdir()
