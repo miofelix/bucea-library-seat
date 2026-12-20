@@ -94,6 +94,8 @@ adb shell am instrument -w \
 
 ### 1.0.8 验证结果
 
+最终构建和设备结果见 [1.0.8 测试版发布验证](RELEASE_VALIDATION_1.0.8-beta.1.md)。
+
 - 真机功能回归覆盖账号、地图、预约、更新下载、签名校验和界面交互。另行运行 3 项学校联网检查。界面测试包括已登录首页内容一致、两种选座模式切换、四个栏目和连接菜单，在 320dp 宽、1.6 倍字体下复核布局。
 - [WebVpnCancellationTest](../app/src/test/java/cn/edu/bucea/library/data/WebVpnCancellationTest.kt) 覆盖取消表单、身份和预约变化、并发点击、回读结果、网络中断与明确拒绝。[ReservationMapTargetTest](../app/src/test/java/cn/edu/bucea/library/data/ReservationMapTargetTest.kt) 覆盖两种连接下的新版区域列表、重复楼层、同名区域和历史布局。
 - [WebVpnReservationTest](../app/src/test/java/cn/edu/bucea/library/data/WebVpnReservationTest.kt) 和 [AccountSessionInstrumentedTest](../app/src/androidTest/java/cn/edu/bucea/library/AccountSessionInstrumentedTest.kt) 使用模拟响应覆盖成功回读、过期重登、重复记录、异常表单、超时、中断后恢复、网关错误和明确拒绝。它们不向学校提交预约。

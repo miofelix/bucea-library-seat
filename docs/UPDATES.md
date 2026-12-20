@@ -14,6 +14,8 @@ Android APK 在保存原签名密钥的开发机上构建、验证并发布到 G
 
 R2 和官网已于 2026-10-16 启用。bucket 为 `miofelix-software-releases`，`download.miofelix.com` 自定义域名绑定处于活动状态。官网使用 Direct Upload Pages 项目 `bucea-library-seat-website`，生产分支为 `main`，不连接 Git 仓库；`library.miofelix.com` 已活动且启用 SSL。三项仓库 variables 和三项 secrets 已配置，首次上传、完整下载与官网上线结果见下文验证记录。官网源码保留 GitHub Release 备用下载入口；正式构建由 R2 元数据生成下载链接。此前服务的验收保留在 [UPDATE_VALIDATION.md](UPDATE_VALIDATION.md)，其中旧服务器与端口记录均属历史。
 
+`1.0.8 / versionCode 22` 已作为 [v1.0.8-beta.1 测试版](https://github.com/miofelix/bucea-library-seat/releases/tag/v1.0.8-beta.1)发布。WebVPN 与直连共用原生界面。修复两种连接下的预约定位，并支持在校方允许时通过 WebVPN 取消待签到预约。见 [发行说明](releases/1.0.8.md) 和 [设备升级及公网验证](RELEASE_VALIDATION_1.0.8-beta.1.md)。
+
 `1.0.7 / versionCode 21` 以测试版 `v1.0.7-beta.1` 发布并同步 R2、官网和 GitHub Pages 镜像，改用图书馆官网入口并适配新版座位地图；签到和结束时间新接口尚待馆内实测。发行说明见 [releases/1.0.7.md](releases/1.0.7.md)，构建与公网核对见 [RELEASE_VALIDATION_1.0.7-beta.1.md](RELEASE_VALIDATION_1.0.7-beta.1.md)。
 
 `1.0.6 / versionCode 20` 已正式发布并同步 R2、官网和 GitHub Pages 镜像，改进禁用签到按钮及图书馆 Wi-Fi 提示，移除“位置受限”标签。发行说明见 [releases/1.0.6.md](releases/1.0.6.md)，构建、公网下载和手机恢复结果见 [RELEASE_VALIDATION_1.0.6.md](RELEASE_VALIDATION_1.0.6.md)。

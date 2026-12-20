@@ -49,7 +49,9 @@ python3 tools/publish_release.py --directory app/build/outputs/beta-release \
 
 测试版使用 `--prerelease`，正式版省略该参数并使用正式标签。APK 文件名仅含三段 `versionName`，测试标签的 `-beta.N` 不进入文件名。上传失败时先核对草稿与本地包，不要覆盖已发布资产。
 
-1.0.0 的历史 Android 16 / API 36 验收见 [ADB_ACCEPTANCE_1.0.0.md](ADB_ACCEPTANCE_1.0.0.md)，版本递增前的分阶段界面验收见 [ADB_ACCEPTANCE_UI_2026-10-15.md](ADB_ACCEPTANCE_UI_2026-10-15.md)。先前客户端自动重检的修复验收见 [CAMPUS_ACCESS_DIAGNOSIS.md](CAMPUS_ACCESS_DIAGNOSIS.md)，先前公开更新结果见 [ADB_ACCEPTANCE_0.3.5.md](ADB_ACCEPTANCE_0.3.5.md)。Android 8 / API 26 设备验证仍未完成，图书馆内部 Wi-Fi 的实际签到、暂离、返回、续约与结束使用验证见 [CHECKIN_VALIDATION_2026-10-20.md](CHECKIN_VALIDATION_2026-10-20.md)。不能将模拟任务或安装器测试记作公开网络更新成功。
+本次在 Android 8.0 / API 26 和 Android 15 / API 35 模拟器上验证了从旧版更新、实际公网下载和 ADB 覆盖安装。签名包、真机回归、测试范围和分发结果见 [1.0.8 测试版发布验证](RELEASE_VALIDATION_1.0.8-beta.1.md)。
+
+历史记录包括 [Android 16 设备验收](ADB_ACCEPTANCE_1.0.0.md)、[界面验收](ADB_ACCEPTANCE_UI_2026-10-15.md)、[校园网自动重检](CAMPUS_ACCESS_DIAGNOSIS.md)、[早期公开更新](ADB_ACCEPTANCE_0.3.5.md) 和 [馆内 Wi-Fi 实测](CHECKIN_VALIDATION_2026-10-20.md)。
 
 ## 发布到 R2 与官网
 
