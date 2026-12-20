@@ -292,13 +292,15 @@ class LibraryFunctionsRepository(
         // Verification-enabled installations require a server-validated native challenge.
         val verification = scripts.contains(Regex("""reservationCaptcha[^\n]*(?:\.html|\.append|captcha|Captcha)""")) ||
             form.selectFirst("input[name=authid]")?.attr("value")?.let { it.isNotBlank() && it != "-1" } == true
-        return PreparedReservation(selection, fields, verification, account.id, actionPath = LibraryHtml.schoolPath(form.attr("action"))!!)
+        return PreparedReservation(selection, fields, verification, account.id,
+            actionPath = LibraryHtml.schoolPath(form.attr("action"))!!, route = account.route)
     }
 
     /** Call only after the user confirms the displayed seat, date and times. */
     suspend fun reserve(account: SavedAccount, reservation: PreparedReservation): ReservationResult {
         require(!reservation.verificationRequired || !reservation.verificationAuthId.isNullOrBlank()) { "请先完成预约图片验证" }
         require(reservation.accountId == account.id) { "账号已切换，请重新选择座位" }
+        require(reservation.route == account.route) { "访问方式已切换，请重新选择座位" }
         val selection = reservation.selection
         require(runCatching { LocalDate.parse(selection.onDate) }.isSuccess && selection.seat.id.matches(Regex("[0-9]+"))) {
             "预约日期或座位参数无效，请重新选择"

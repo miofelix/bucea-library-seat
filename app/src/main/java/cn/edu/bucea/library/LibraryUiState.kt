@@ -1,6 +1,9 @@
 package cn.edu.bucea.library
 
-data class AccountSummary(val id: String, val username: String, val label: String)
+data class AccountSummary(
+    val id: String, val username: String, val label: String,
+    val vpnUsername: String? = null, val hasLibraryPassword: Boolean = true,
+)
 
 enum class CampusAccess { UNKNOWN, CHECKING, REACHABLE, UNREACHABLE }
 

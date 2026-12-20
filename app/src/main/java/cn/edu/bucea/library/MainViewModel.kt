@@ -137,7 +137,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val wasSignedOut = old?.let { store.isSignedOut(it.id) } == true
             val account = store.save(username.trim(), password, label.trim())
             if (wasSignedOut) store.setSignedOut(account.id, true)
-            repository.forget(account.id)
+            repository.forgetCampus(account.id)
             syncAccounts()
             mutableState.update { it.copy(authenticated = false, overview = it.overview?.copy(displayName = null)) }
             login()

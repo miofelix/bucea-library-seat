@@ -6,6 +6,8 @@ import cn.edu.bucea.library.LibraryOverview
 import cn.edu.bucea.library.ocr.DdddOcr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -45,7 +47,7 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
         // The official HTTPS entry point is reachable on library networks that reject the legacy IP.
         const val BASE_URL = "https://library.bucea.edu.cn/seat"
 
-        /** 允许访问的主机白名单（`requireCampusUrl` 用它防开放重定向/越权请求）。 */
+        /** 直连请求只允许访问图书馆官网。 */
         private const val ALLOWED_HOST = "library.bucea.edu.cn"
 
         /** BASE_URL 里的路径前缀（`/seat`）。为空时所有规范化都是恒等。 */
@@ -72,20 +74,21 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
     private data class Reply(val code: Int, val headers: Headers, val body: String)
     private val sessions = mutableMapOf<String, Session>()
 
-    private fun client(jar: SessionCookieJar? = null): OkHttpClient = OkHttpClient.Builder()
+    private fun client(jar: SessionCookieJar? = null, route: AccessRoute = AccessRoute.CAMPUS): OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS).readTimeout(12, TimeUnit.SECONDS)
         .callTimeout(20, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .apply { if (jar != null) cookieJar(jar) }
         .addInterceptor { chain ->
-            requireCampusUrl(chain.request())
+            validate(chain.request(), route)
             chain.proceed(chain.request().newBuilder().header("User-Agent", "BUCEA-Library-Android/0.1").build())
         }.build()
 
-    private fun requireCampusUrl(request: Request) {
+    private fun validate(request: Request, route: AccessRoute) {
         val url = request.url
-        if (url.host != ALLOWED_HOST || url.scheme != "https" || url.port != 443)
+        if (route == AccessRoute.WEB_VPN) return WebVpnPolicy.checkRequest(url, request.method)
+        if (url.host != ALLOWED_HOST || !WebVpnPolicy.https(url))
             throw LoginFailure(FailureKind.PROTOCOL, "已阻止离开校园内网的请求")
     }
 
@@ -124,24 +127,28 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
         })
     }
 
-    private suspend fun execute(client: OkHttpClient, request: Request, readClient: OkHttpClient? = null): String {
+    private suspend fun execute(client: OkHttpClient, request: Request, readClient: OkHttpClient? = null,
+        route: AccessRoute = AccessRoute.CAMPUS): String {
         var next = request
         repeat(6) { hop ->
-            requireCampusUrl(next)
+            validate(next, route)
             val chosen = if (LibraryReadPolicy.permitsRetry(next.method, stripBasePath(next.url.encodedPath))) readClient ?: client else client
             val response = exchange(chosen, next)
                 if (response.code in listOf(301, 302, 303, 307, 308)) {
                     val target = response.headers["Location"]?.let { next.url.resolve(it) }
                         ?: throw LoginFailure(FailureKind.PROTOCOL, "服务跳转地址无效")
                     if (hop == 5) throw LoginFailure(FailureKind.PROTOCOL, "服务跳转次数过多")
+                    if (route == AccessRoute.WEB_VPN) WebVpnPolicy.redirect(next.method, response.code, target)
                     val builder = next.newBuilder().url(target)
                     if (response.code == 303 || (response.code in listOf(301, 302) && next.method == "POST"))
                         builder.get().removeHeader("Content-Type").removeHeader("Content-Length")
                     next = builder.build()
-                    requireCampusUrl(next)
+                    validate(next, route)
                 } else {
                     if (response.code !in 200..299) {
+                        if (route == AccessRoute.WEB_VPN && response.code == 401) throw VpnLoginRequired()
                         val message = when {
+                            route == AccessRoute.WEB_VPN -> "WebVPN 暂时无法访问图书馆（HTTP ${response.code}）"
                             response.code == 401 || response.code == 403 ->
                                 "当前网络被图书馆服务拒绝（HTTP ${response.code}）。请连接校园网或图书馆 Wi-Fi，" +
                                     "完成校园网认证后点「重新检测连接」"
@@ -159,15 +166,68 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
     private suspend fun get(session: Session, path: String) = execute(session.client,
         Request.Builder().url(BASE_URL + path).build(), session.readClient)
 
-    /** Authenticated, cancellable campus-only GET for native library business pages/APIs. */
+    private val vpnClient by lazy { client(route = AccessRoute.WEB_VPN) }
+
+    private fun checkRoute(account: SavedAccount) {
+        check(account.route == store.route) { "访问方式已变更，请刷新" }
+        if (account.route == AccessRoute.WEB_VPN) {
+            check(account.vpn != null && account.id == store.activeAccountId && !store.isSignedOut(account.id)) {
+                "请先登录当前 WebVPN 账号"
+            }
+        }
+    }
+
+    /** Test the cookie handoff against the real native transport before publishing it. */
+    suspend fun verifyVpn(account: SavedAccount, cookieHeader: String? = null): LibraryOverview? = withContext(Dispatchers.IO) {
+        checkRoute(account)
+        require(account.route == AccessRoute.WEB_VPN)
+        val candidate = WebVpnSessions.candidate(store, account, cookieHeader) ?: return@withContext null
+        val body = try {
+            vpnExchange(account, candidate, "/map")
+        } catch (_: VpnLoginRequired) {
+            WebVpnSessions.clear(store, account.id)
+            return@withContext null
+        } catch (error: VpnIdentityMismatch) {
+            WebVpnSessions.clear(store, account.id)
+            throw error
+        }
+        currentCoroutineContext().ensureActive()
+        WebVpnSessions.activate(store, candidate)
+        LibraryHtml.overview(LibraryHtml.parse(body))
+    }
+
+    private suspend fun vpnExchange(account: SavedAccount, session: WebVpnSessions.Session,
+        path: String, form: FormBody? = null): String {
+        val method = if (form == null) "GET" else "POST"
+        val request = Request.Builder().url(WebVpnPolicy.url(path, method)).method(method, form).build()
+        val client = vpnClient.newBuilder().cookieJar(session.jar).build()
+        return try {
+            val text = execute(client, request, route = AccessRoute.WEB_VPN)
+            WebVpnPolicy.checkPage(path.substringBefore('?'), text, account.username)
+            checkRoute(account)
+            text
+        } catch (error: IOException) {
+            if (error is VpnLoginRequired || error is VpnIdentityMismatch) {
+                WebVpnSessions.expire(store, session, error is VpnIdentityMismatch)
+            }
+            throw error
+        }
+    }
+
     suspend fun request(account: SavedAccount, path: String): String = withContext(Dispatchers.IO) {
+        checkRoute(account)
         require(path.startsWith("/") && !path.startsWith("//")) { "功能路径无效" }
+        if (account.route == AccessRoute.WEB_VPN)
+            return@withContext vpnExchange(account, WebVpnSessions.active(account), path)
         get(session(account.id), path)
     }
 
     suspend fun post(account: SavedAccount, path: String, fields: Map<String, String>): String = withContext(Dispatchers.IO) {
+        checkRoute(account)
         require(path.startsWith("/") && !path.startsWith("//")) { "功能路径无效" }
         val form = FormBody.Builder().apply { fields.forEach { (key, value) -> add(key, value) } }.build()
+        if (account.route == AccessRoute.WEB_VPN)
+            return@withContext vpnExchange(account, WebVpnSessions.active(account), path, form)
         execute(session(account.id).client, Request.Builder().url(BASE_URL + path).post(form).build())
     }
 
@@ -180,11 +240,13 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
 
     suspend fun restore(account: SavedAccount): LibraryOverview? = withContext(Dispatchers.IO) {
         if (store.isSignedOut(account.id)) return@withContext null
+        if (account.route == AccessRoute.WEB_VPN) return@withContext verifyVpn(account)
         val document = LibraryHtml.parse(get(session(account.id), "/"))
         if (LibraryHtml.authenticated(document, account.username)) LibraryHtml.overview(document) else null
     }
 
     suspend fun challenge(account: SavedAccount): CaptchaChallenge = withContext(Dispatchers.IO) {
+        require(account.route == AccessRoute.CAMPUS && store.route == AccessRoute.CAMPUS)
         val activeSession = session(account.id)
         val fields = LibraryHtml.hiddenFields(LibraryHtml.parse(get(activeSession, "/login?targetUri=%2F")))
         val json = JSONObject(get(activeSession, "/auth/createCaptcha?_=${System.currentTimeMillis()}"))
@@ -195,6 +257,7 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
     }
 
     suspend fun submit(account: SavedAccount, challenge: CaptchaChallenge, answer: String): LibraryOverview = withContext(Dispatchers.IO) {
+        require(account.route == AccessRoute.CAMPUS && store.route == AccessRoute.CAMPUS)
         val form = FormBody.Builder()
         challenge.fields.forEach { (name, value) -> if (name != "captchaId") form.add(name, value) }
         form.add("username", account.username).add("password", account.password)
@@ -216,8 +279,11 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
     }
 
     suspend fun login(account: SavedAccount, progress: (String) -> Unit): LoginResult {
+        require(account.route == AccessRoute.CAMPUS && store.route == AccessRoute.CAMPUS)
         progress("正在检查已保存的登录状态…")
         restore(account)?.let { return LoginResult(it) }
+        if (account.password.isBlank())
+            throw LoginFailure(FailureKind.PROTOCOL, "请在「账号」编辑该学号，补填图书馆密码后使用校园网直连")
         var recognitionFailures = 0
         repeat(5) { attempt ->
             progress("正在自动识别验证码（${attempt + 1}/5）…")
@@ -237,6 +303,11 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
     }
 
     @Synchronized fun forget(id: String) {
+        WebVpnSessions.clear(store, id)
+        forgetCampus(id)
+    }
+
+    @Synchronized fun forgetCampus(id: String) {
         sessions.remove(id)?.let { it.jar.invalidate(); it.client.dispatcher.cancelAll() }
         store.clearCookies(id)
     }
@@ -247,8 +318,10 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
     }
 
     fun userMessage(error: Throwable): String = when (error) {
+        is VpnIdentityMismatch, is VpnLoginRequired -> error.message.orEmpty()
         is LoginFailure -> error.message
-        is IOException -> "无法连接图书馆，请确认已连接校园网或图书馆 Wi-Fi，再点击重试"
+        is IOException -> if (store.route == AccessRoute.WEB_VPN) "无法通过 WebVPN 访问图书馆，请检查网络或重新登录"
+            else "无法连接图书馆，请确认已连接校园网或图书馆 Wi-Fi，再点击重试"
         else -> error.message?.take(120) ?: "操作失败，请重试"
     }
 }

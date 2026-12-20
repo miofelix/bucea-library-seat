@@ -7,7 +7,9 @@ import android.util.Base64
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.edu.bucea.library.data.AccountStore
+import cn.edu.bucea.library.data.AccessRoute
 import cn.edu.bucea.library.data.SessionCookieJar
+import cn.edu.bucea.library.data.WebVpnSessions
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
@@ -50,6 +52,62 @@ class AccountSessionInstrumentedTest {
         if (::preferences.isInitialized) {
             assertTrue(preferences.edit().clear().commit())
             InstrumentationRegistry.getInstrumentation().targetContext.deleteSharedPreferences(preferenceFile)
+        }
+    }
+
+    @Test
+    fun webVpnBindingsPreserveCampusCredentialsAndAllowSingleSignOnOnlyAccounts() {
+        val store = AccountStore(context)
+        assertEquals(AccessRoute.CAMPUS, store.route)
+        val campus = store.save("209999990023", "campus-password", "甲")
+        store.route = AccessRoute.WEB_VPN
+        val linked = store.bindVpn(campus.username, "sso-username", "vpn-password", "")
+        assertEquals(campus.id, linked.id)
+        assertEquals(campus.password, linked.password)
+        val vpnOnly = store.bindVpn("209999990024", "sso-second", "", "乙")
+        assertFalse(vpnOnly.summary().hasLibraryPassword)
+        val reopened = AccountStore(context)
+        assertEquals(AccessRoute.WEB_VPN, reopened.route)
+        assertEquals(2, reopened.accounts().size)
+        val first = reopened.accounts().first { it.id == campus.id }
+        assertEquals("vpn-password", first.vpn?.password)
+        assertEquals("sso-username", first.summary().vpnUsername)
+        assertFalse(first.toString().contains("password"))
+        assertCiphertext("accounts", listOf("sso-username", "sso-second", "campus-password", "vpn-password"))
+        reopened.route = AccessRoute.CAMPUS
+        val updated = reopened.save(vpnOnly.username, "campus-second", "乙")
+        assertEquals(vpnOnly.id, updated.id)
+        assertEquals("sso-second", updated.vpn?.username)
+        assertEquals(AccessRoute.CAMPUS, updated.route)
+    }
+
+    @Test
+    fun unverifiedCookiesAreNeverPersistedAndStaleResponsesCannotReviveExpiredSessions() {
+        val store = AccountStore(context)
+        store.route = AccessRoute.WEB_VPN
+        val a = store.bindVpn("209999990025", "one", "vpn-password", "甲")
+        val target = "https://https-library-bucea-edu-cn-443.door.bucea.edu.cn/seat/map".toHttpUrl()
+        val candidate = requireNotNull(WebVpnSessions.candidate(store, a, "vpn=fake-session"))
+        assertEquals("[]", store.cookies("vpn_${a.id}"))
+        try {
+            WebVpnSessions.activate(store, candidate)
+            assertCiphertext("cookies_vpn_${a.id}", listOf("fake-session"))
+            assertEquals("[]", store.cookies(a.id))
+            WebVpnSessions.release()
+            val restored = requireNotNull(WebVpnSessions.candidate(store, a, null))
+            assertEquals("fake-session", restored.jar.loadForRequest(target).single().value)
+            WebVpnSessions.activate(store, restored)
+            WebVpnSessions.expire(store, candidate, mismatch = false)
+            assertEquals(restored, WebVpnSessions.active(a))
+            val b = store.bindVpn("209999990026", "two", "", "乙")
+            assertTrue(runCatching { WebVpnSessions.active(b) }.isFailure)
+            assertTrue(WebVpnSessions.candidate(store, b, null) == null)
+            store.delete(a.id)
+            restored.jar.saveFromResponse(target, listOf(Cookie.Builder().hostOnlyDomain(target.host)
+                .name("test").value("late-response").build()))
+            assertEquals("[]", store.cookies("vpn_${a.id}"))
+        } finally {
+            WebVpnSessions.release()
         }
     }
 

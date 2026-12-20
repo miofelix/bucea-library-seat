@@ -6,12 +6,16 @@ import okhttp3.HttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
 
-class SessionCookieJar(private val store: AccountStore, private val accountId: String) : CookieJar {
+class SessionCookieJar(
+    private val store: AccountStore, private val accountId: String,
+    private var provisional: Boolean = false,
+    restore: Boolean = true,
+) : CookieJar {
     private val cookies = mutableListOf<Cookie>()
     private var active = true
 
     init {
-        val array = JSONArray(store.cookies(accountId))
+        val array = if (restore) JSONArray(store.cookies(accountId)) else JSONArray()
         for (i in 0 until array.length()) {
             val item = array.getJSONObject(i)
             val builder = Cookie.Builder().name(item.getString("name")).value(item.getString("value"))
@@ -24,13 +28,20 @@ class SessionCookieJar(private val store: AccountStore, private val accountId: S
         }
     }
 
-    @Synchronized override fun saveFromResponse(url: HttpUrl, incoming: List<Cookie>) {
+    @Synchronized override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (!active) return
-        incoming.forEach { next ->
-            cookies.removeAll { it.name == next.name && it.domain == next.domain && it.path == next.path }
-            if (next.expiresAt > System.currentTimeMillis()) cookies += next
+        cookies.forEach { next ->
+            this.cookies.removeAll { it.name == next.name && it.domain == next.domain && it.path == next.path }
+            if (next.expiresAt > System.currentTimeMillis()) this.cookies += next
         }
+        if (!provisional) persist()
+    }
+
+    /** Publish a browser session only after the native client has checked the library identity. */
+    @Synchronized internal fun activate() {
+        check(active && provisional)
         persist()
+        provisional = false
     }
 
     @Synchronized override fun loadForRequest(url: HttpUrl): List<Cookie> {
