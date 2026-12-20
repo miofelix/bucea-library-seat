@@ -167,9 +167,10 @@ class WebVpnReservationTest {
         assertEquals(direct.reservationId, proxy.reservationId)
         assertNull(proxy.cancelPath)
         assertNull(proxy.cancelMethod)
-        val repo = LibraryFunctionsRepository({ _, _ -> fail("VPN cancel must not read a form"); "" },
-            { _, _, _ -> fail("VPN cancellation must never submit"); "" })
-        assertTrue(runCatching { repo.cancelHistory(account, direct) }.exceptionOrNull() is IllegalArgumentException)
+        // A form carrying only an ID is not enough to authorize a WebVPN mutation.
+        val repo = LibraryFunctionsRepository({ _, _ -> fail("No valid action"); "" },
+            { _, _, _ -> fail("Incomplete cancellation form"); "" })
+        assertTrue(runCatching { repo.cancelHistory(account, proxy) }.exceptionOrNull() is IllegalArgumentException)
         for (host in listOf("http://10.1.20.7.invalid", "http://10.1.20.7:8000", "http://10.1.20.7@elsewhere.test",
             "http://10.1.20.7/other/..", "http://10.1.20.8", "https://example.org", WebVpnPolicy.BASE)) {
             val item = record(host, AccessRoute.CAMPUS)

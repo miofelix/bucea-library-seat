@@ -31,7 +31,8 @@ internal object CurrentReservationDetails {
             (userStatus == "COMPLETE" && actual in setOf(Status.IN_USE, Status.AWAY))
     }
 
-    fun isAwaitingCheckIn(item: LibraryHistoryItem): Boolean = status(item.status) == Status.RESERVED
+    fun isAwaitingCheckIn(item: LibraryHistoryItem): Boolean = isAwaitingCheckIn(item.status)
+    fun isAwaitingCheckIn(label: String): Boolean = status(label) == Status.RESERVED
 
     fun select(
         userStatus: String,

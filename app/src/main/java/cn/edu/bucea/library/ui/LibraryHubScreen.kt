@@ -548,7 +548,6 @@ internal fun HubCurrentReservation(state: LibraryHubState, onRefresh: () -> Unit
                     }
                 }
             }
-            if (requiresWifi && onOpenDetails == null) LibraryWifiGuidance(state.loading, actionsPerRow == 2, onRefresh)
             if (onOpenDetails != null || (onLocateSeat != null && mapTarget != null) ||
                 (cancellableReservation != null && onCancelReservation != null)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -569,6 +568,7 @@ internal fun HubCurrentReservation(state: LibraryHubState, onRefresh: () -> Unit
                     }
                 }
             }
+            if (requiresWifi && onOpenDetails == null) LibraryWifiGuidance(state.loading, actionsPerRow == 2, onRefresh)
             if (state.currentStatus.isBlank() && !state.loading) {
                 TextButton(onClick = onRefresh, modifier = Modifier.heightIn(min = 48.dp), contentPadding = PaddingValues(horizontal = 0.dp)) { Text("同步当前预约") }
             }

@@ -4,6 +4,8 @@ import cn.edu.bucea.library.data.models.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import java.io.IOException
 import java.security.MessageDigest
 import java.time.LocalDate
 import java.time.ZoneId
@@ -126,13 +128,12 @@ class LibraryFunctionsRepository(
         val user = parseUserState(authenticatedPage(account, "/self"))
         if (account.route == AccessRoute.CAMPUS) return user
         val guidance = if (user.status in setOf("", "NO_RESERVATION")) user.actionMessage
-            else "取消与座位操作请切回校园网直连，签到需到馆连接图书馆 Wi-Fi。"
+            else "签到需到馆连接图书馆 Wi-Fi。暂离、返回、结束使用和续约请切回校园网直连。"
         return user.copy(actions = emptyList(), actionMessage = guidance)
     }
 
     /** A cancellation is offered only when the account's fresh history exposes that exact action. */
     suspend fun cancelHistory(account: SavedAccount, record: LibraryHistoryItem): ReservationResult {
-        require(account.route == AccessRoute.CAMPUS) { "取消预约请切回校园网直连" }
         val operation = "${account.id}|${record.id}"
         synchronized(cancellationsInFlight) {
             require(cancellationsInFlight.add(operation)) { "正在处理这条预约，请等待结果后刷新记录" }
@@ -143,10 +144,29 @@ class LibraryFunctionsRepository(
 
     private suspend fun cancelHistoryOnce(account: SavedAccount, record: LibraryHistoryItem): ReservationResult {
         val action = record.cancelPath ?: throw IllegalArgumentException("这条记录当前不能取消")
+        val viaVpn = account.route == AccessRoute.WEB_VPN
+        if (viaVpn) {
+            require(action == WebVpnPolicy.CANCEL_PATH && record.cancelMethod == "POST" &&
+                record.reservationId != null && CurrentReservationDetails.isAwaitingCheckIn(record)) { "这条记录当前不能取消" }
+            // /history does not carry the student's number. Recheck it before fetching the form.
+            val identity = authenticatedPage(account, "/self").select("#sysUsername").singleOrNull()
+            if (identity?.attr("value") != account.username) throw VpnIdentityMismatch()
+        }
         val (freshDocument, matched) = findHistoryRecord(account, record)
             ?: throw IllegalArgumentException("预约状态已改变，请同步记录后重试")
         require(matched.cancelPath == action && matched.cancelMethod == record.cancelMethod) {
             "预约状态已改变，请同步记录后重试"
+        }
+        if (viaVpn) {
+            require(matched.reservationId == record.reservationId && matched.schedule.date == record.schedule.date &&
+                matched.schedule.begin == record.schedule.begin && matched.schedule.end == record.schedule.end) {
+                "预约时段已改变，请同步记录后重试"
+            }
+            val fields = freshDocument.select("form[action][method]").mapNotNull {
+                vpnCancelFields(it, matched.reservationId)
+            }.singleOrNull() ?: throw IllegalArgumentException("取消预约校验参数已失效，请刷新记录")
+            markSubmitted(account.id, "vpn-cancel", fields.getValue("SYNCHRONIZER_TOKEN"))
+            return submitVpnCancellation(account, matched, fields)
         }
         val url = (LibraryRepository.BASE_URL + action).toHttpUrl()
         require(action.startsWith("/") && !action.startsWith("//") && url.host == LibraryRepository.BASE_URL.toHttpUrl().host &&
@@ -188,20 +208,44 @@ class LibraryFunctionsRepository(
         return ReservationResult(false, message)
     }
 
+    /** Submit once. A redirect, generic success or lost reply cannot identify the reservation. */
+    private suspend fun submitVpnCancellation(account: SavedAccount, record: LibraryHistoryItem,
+        fields: Map<String, String>): ReservationResult {
+        val response = try {
+            post(account, WebVpnPolicy.CANCEL_PATH, fields)
+        } catch (_: IOException) { null }
+        val status = try {
+            findHistoryRecord(account, record)?.second?.status
+        } catch (error: CancellationException) { throw error }
+        catch (_: Exception) { null }
+        if (status?.trim()?.removePrefix("状态：")?.trim() in setOf("已取消", "取消", "CANCELED", "CANCELLED"))
+            return ReservationResult(true, "取消预约成功")
+        if (response != null) {
+            val refusal = if (response.trimStart().startsWith("{")) {
+                runCatching { JSONObject(response) }.getOrNull()?.takeIf { it.optString("status") == "fail" }
+                    ?.optString("message")?.ifBlank { "图书馆拒绝了本次取消请求" }
+            } else LibraryHtml.parse(response).selectFirst(".errors, .error, .alert-danger")?.text()
+            if (!refusal.isNullOrBlank()) return ReservationResult(false, refusal)
+        }
+        return ReservationResult(false, "取消结果待核对，请刷新「我的预约」确认，勿重复提交", outcomeUncertain = true)
+    }
+
     /** Reads only, including older pages when the reservation is not in the first batch. */
     private suspend fun findHistoryRecord(account: SavedAccount, record: LibraryHistoryItem): Pair<Document, LibraryHistoryItem>? {
         var document = authenticatedPage(account, "/history?type=SEAT")
-        var parsed = parseHistory(document)
+        var parsed = parseHistory(document, route = account.route)
+        if (account.route == AccessRoute.WEB_VPN && !readableHistory(document, parsed)) return null
         val visitedOffsets = mutableSetOf<Int>()
         while (true) {
-            val match = parsed.items.firstOrNull { it.id == record.id ||
-                (record.reservationId != null && it.reservationId == record.reservationId) }
-            if (match != null) return document to match
+            val matches = parsed.items.filter {
+                if (record.reservationId != null) it.reservationId == record.reservationId else it.id == record.id
+            }
+            if (matches.isNotEmpty()) return matches.singleOrNull()?.let { document to it }
             val offset = parsed.nextOffset ?: return null
             if (!visitedOffsets.add(offset) || visitedOffsets.size > 10) return null
             val data = json(request(account, path("/user/viewMoreHistory", "type" to "SEAT", "offset" to offset.toString())))
             document = LibraryHtml.parse(data.optString("resStr"))
-            parsed = parseHistory(document).copy(nextOffset =
+            parsed = parseHistory(document, route = account.route).copy(nextOffset =
                 data.optInt("offset", -1).takeIf { it >= 0 && data.optInt("resNum") > 0 })
         }
     }
@@ -233,8 +277,10 @@ class LibraryFunctionsRepository(
             end = updatedSchedule.end ?: record.schedule.end,
             dateLabel = updatedSchedule.dateLabel ?: record.schedule.dateLabel,
         )
-        return record.copy(details = ReservationHistoryDetails.merge(record.details, details.ifEmpty { record.details }),
+        val resolved = record.copy(details = ReservationHistoryDetails.merge(record.details, details.ifEmpty { record.details }),
             status = receipt?.status?.ifBlank { record.status } ?: record.status, schedule = schedule)
+        return if (account.route == AccessRoute.WEB_VPN && !CurrentReservationDetails.isAwaitingCheckIn(resolved))
+            resolved.copy(cancelPath = null, cancelMethod = null) else resolved
     }
 
     suspend fun extensionTimes(account: SavedAccount): ExtensionTimes {
@@ -374,6 +420,21 @@ class LibraryFunctionsRepository(
     }
 
     companion object {
+        private val cancelFieldNames = setOf("id", "SYNCHRONIZER_TOKEN", "SYNCHRONIZER_URI")
+
+        /** Only accept the observed three-field school POST. Never follow a cancellation link over WebVPN. */
+        private fun vpnCancelFields(form: Element, reservationId: String?): Map<String, String>? {
+            if (reservationId == null || !form.attr("method").equals("post", true) ||
+                !WebVpnPolicy.matchesAction(form.attr("action"), WebVpnPolicy.CANCEL_PATH)) return null
+            val inputs = form.select("input[name]")
+            if (inputs.size != cancelFieldNames.size || inputs.any { !it.attr("type").equals("hidden", true) }) return null
+            val fields = inputs.associate { it.attr("name") to it.attr("value") }
+            if (fields.keys != cancelFieldNames || fields["id"] != reservationId ||
+                fields["SYNCHRONIZER_TOKEN"].isNullOrBlank() ||
+                !WebVpnPolicy.matchesAction(fields.getValue("SYNCHRONIZER_URI").removeSuffix("?type=SEAT"), "/history")) return null
+            return fields
+        }
+
         /** A maintenance notice can reuse the same list and row tags as an actual reservation. */
         private fun readableHistory(document: Document, history: ReservationHistory): Boolean {
             val list = document.select(".myReserveList, #myReserveList").singleOrNull() ?: return false
@@ -506,7 +567,7 @@ class LibraryFunctionsRepository(
                         it.closest("form") == null && it.text().trim() in ReservationStatuses.knownLabels
                     }?.text().orEmpty()
                 val inactive = ReservationStatuses.isInactive(status)
-                val reservationForm = item.select("form[action][method]").firstOrNull {
+                val reservationForm = item.select("form[action][method]").singleOrNull {
                     val id = it.selectFirst("input[name=id]")?.attr("value")
                     historyPath(it.attr("action"), route, form = true) == "/reservation/cancel" &&
                         it.attr("method").equals("post", true) && id?.matches(Regex("[0-9]+")) == true &&
@@ -514,10 +575,12 @@ class LibraryFunctionsRepository(
                 }
                 // A cancellation form also identifies the server record when its detail link is absent.
                 val serverId = detailId ?: reservationForm?.selectFirst("input[name=id]")?.attr("value")
-                val canCancel = !inactive && route == AccessRoute.CAMPUS
-                val cancelForm = reservationForm?.takeIf { canCancel }
+                val cancelForm = reservationForm?.takeIf {
+                    !inactive && (route == AccessRoute.CAMPUS || (CurrentReservationDetails.isAwaitingCheckIn(status) &&
+                        vpnCancelFields(it, serverId) != null))
+                }
                 val cancel = cancelForm?.let { historyPath(it.attr("action"), route, form = true) }
-                    ?: if (!canCancel) null else item.select("a[href]").mapNotNull { historyPath(it.attr("href"), route) }
+                    ?: if (inactive || route != AccessRoute.CAMPUS) null else item.select("a[href]").mapNotNull { historyPath(it.attr("href"), route) }
                         .firstOrNull {
                             val url = (LibraryRepository.BASE_URL + it).toHttpUrl()
                             url.encodedPath.contains("cancel", true) &&

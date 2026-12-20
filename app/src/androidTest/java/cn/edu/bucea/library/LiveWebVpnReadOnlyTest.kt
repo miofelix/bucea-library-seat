@@ -29,6 +29,7 @@ import cn.edu.bucea.library.ui.SeatSearchState
 import cn.edu.bucea.library.ui.SeatSelectionScreen
 import cn.edu.bucea.library.ui.VpnAuthStep
 import cn.edu.bucea.library.ui.WebVpnAuthBrowser
+import cn.edu.bucea.library.ui.reservationMapTarget
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -118,7 +119,7 @@ class LiveWebVpnReadOnlyTest {
                 assertTrue(form.actionPath in setOf("/apiExtend/resSpecial", "/selfRes"))
                 assertTrue(!form.fields["SYNCHRONIZER_TOKEN"].isNullOrEmpty())
                 assertEquals("/self", LibraryHtml.schoolPath(form.fields["SYNCHRONIZER_URI"].orEmpty()))
-                functions.history(account)
+                checkReservationActions(repo, account, map, functions)
                 checkSharedReads(functions, account)
                 checkRegionMetrics(repo, account, overview)
                 // There is intentionally no call to reserve, cancel, check in or any seat action.
@@ -127,6 +128,30 @@ class LiveWebVpnReadOnlyTest {
             WebVpnSessions.release()
             context.deleteSharedPreferences(filename)
         }
+    }
+
+    /** Read existing reservations only. A missing pending reservation must never create a booking. */
+    private suspend fun checkReservationActions(repo: LibraryRepository, account: SavedAccount,
+        map: NativeMapRepository, functions: LibraryFunctionsRepository) {
+        val history = functions.history(account)
+        val pending = history.items.firstOrNull(CurrentReservationDetails::isAwaitingCheckIn)
+        if (pending == null) {
+            android.util.Log.i("ReadOnly", "No pending reservation to check")
+            return
+        }
+        val page = LibraryHtml.parse(repo.request(account, "/history?type=SEAT"))
+        val form = page.select(".myReserveList form, #myReserveList form").singleOrNull {
+            it.selectFirst("input[name=id]")?.attr("value") == pending.reservationId &&
+                it.attr("action").endsWith("/reservation/cancel")
+        }
+        if (form != null) assertTrue("School form was not recognized",
+            pending.cancelPath == WebVpnPolicy.CANCEL_PATH && pending.cancelMethod == "POST")
+        val target = requireNotNull(reservationMapTarget(pending.details, pending.schedule)) { "Missing target" }
+        val state = try { map.loadReservation(account, target) }
+            catch (_: IllegalStateException) { throw AssertionError("Failed to match the reservation to its layout") }
+        assertTrue("Expected one focused seat in the booked room", !state.focusSeatId.isNullOrBlank() &&
+            state.focusSeatLabel == target.seatLabel && state.filters["onDate"] == target.date)
+        android.util.Log.i("ReadOnly", "pending=true cancelForm=${form != null} reservationFocus=true")
     }
 
     private suspend fun checkRegionMetrics(repo: LibraryRepository, account: SavedAccount, overview: LibraryOverview) {
@@ -239,8 +264,29 @@ class LiveWebVpnReadOnlyTest {
             visible("我的图书馆")
             visible("我的预约")
             val hub = withTimeout(25_000) { features.hub.first { !it.loading && (it.notice != null || it.records.isNotEmpty() || it.error != null) } }
-            assertTrue("Native WebVPN history did not load safely", hub.error == null && hub.actions.isEmpty() && hub.records.none { it.canCancel })
+            assertTrue("Native WebVPN history did not load safely", hub.error == null && hub.actions.isEmpty() &&
+                hub.records.filter { it.canCancel }.all { CurrentReservationDetails.isAwaitingCheckIn(it.status) })
             assertNull(store.vpnReview(stored.id))
+            hub.currentReservation?.let { record ->
+                val target = requireNotNull(reservationMapTarget(record.details, record.schedule)) { "Missing current location" }
+                if (record.canCancel) {
+                    // Inspect enabled state only. No cancellation action is in the navigation allowlist.
+                    var button: AccessibilityNodeInfo? = visible("取消预约")
+                    while (button != null && !button.isClickable) button = button.parent
+                    assertTrue("Cancellation should be available independently of check-in", button?.isEnabled == true)
+                }
+                clickNavigation("查看座位位置")
+                val located = withTimeout(30_000) {
+                    map.mapState.first { it.reservationDate == target.date && !it.loading &&
+                        (it.focusSeatId != null || it.error != null || it.verificationRequired) }
+                }
+                assertTrue("The map should focus the exact reservation", located.focusSeatId != null &&
+                    located.focusSeatLabel == target.seatLabel && located.filters["onDate"] == target.date)
+                android.util.Log.i("ReadOnly", "currentFocus=true cancelEnabled=${record.canCancel} restricted=${hub.requiresLibraryWifi}")
+                clickNavigation("我的")
+                visible("我的预约")
+                withTimeout(25_000) { features.hub.first { !it.loading } }
+            }
             for ((tab, section) in listOf("收藏座位" to HubSection.FAVORITES, "常用座位" to HubSection.FREQUENT,
                 "违约记录" to HubSection.VIOLATIONS)) {
                 clickNavigation(tab)
@@ -314,7 +360,7 @@ class LiveWebVpnReadOnlyTest {
     }
 
     private suspend fun clickNavigation(label: String) {
-        require(label in setOf("首页", "自选座位", "我的", "收藏座位", "常用座位", "违约记录"))
+        require(label in setOf("首页", "自选座位", "我的", "收藏座位", "常用座位", "违约记录", "查看座位位置"))
         instrumentation.waitForIdleSync()
         var parent: AccessibilityNodeInfo? = visible(label)
         while (parent != null && !parent.isClickable) parent = parent.parent

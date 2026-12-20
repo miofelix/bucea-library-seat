@@ -26,14 +26,15 @@ internal object WebVpnPolicy {
         "/freeBook/ajaxGetTime", "/apiExtend/getEndTime", "/self", "/history",
         "/user/viewMoreHistory", "/view", "/logout", "/cap/checkCaptcha",
     )
-    private val writes = setOf("/apiExtend/resSpecial", "/selfRes")
+    private val bookingPaths = setOf("/apiExtend/resSpecial", "/selfRes")
+    const val CANCEL_PATH = "/reservation/cancel"
 
     /** Return a native route only for an exact relative action or the configured proxy URL. */
-    fun bookingAction(value: String): String? {
+    fun bookingAction(value: String): String? = bookingPaths.singleOrNull { matchesAction(value, it) }
+
+    fun matchesAction(value: String, path: String): Boolean {
         val action = value.trim()
-        return writes.singleOrNull { path ->
-            action == path || action == "/seat$path" || action == "$BASE$path" || action == path.removePrefix("/")
-        }
+        return action == path || action == "/seat$path" || action == "$BASE$path" || action == path.removePrefix("/")
     }
 
     fun https(url: HttpUrl): Boolean = url.isHttps && url.port == 443 &&
@@ -51,7 +52,7 @@ internal object WebVpnPolicy {
         val path = url.encodedPath.removePrefix("/seat")
         if (method == "POST") return url.encodedPath == "/seat/auth/signIn"
         if (method != "GET" && method != "HEAD") return false
-        return path !in writes && path != "/logout" && !path.startsWith("/reservation/") &&
+        return path !in bookingPaths && path != "/logout" && !path.startsWith("/reservation/") &&
             !path.startsWith("/user/") && !path.startsWith("/checkInFilter/")
     }
 
@@ -81,7 +82,8 @@ internal object WebVpnPolicy {
         if (path == "/login" || path == "/auth/signIn") throw VpnLoginRequired()
         when (method) {
             "GET" -> if (path !in reads) blocked()
-            "POST" -> if (path !in writes && !path.matches(Regex("/cap/captcha/[A-Za-z0-9._~-]+"))) blocked()
+            "POST" -> if (path !in bookingPaths && !(path == CANCEL_PATH && url.encodedQuery == null) &&
+                !path.matches(Regex("/cap/captcha/[A-Za-z0-9._~-]+"))) blocked()
             else -> blocked()
         }
     }

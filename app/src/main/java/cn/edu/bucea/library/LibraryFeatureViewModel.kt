@@ -576,7 +576,12 @@ class LibraryFeatureViewModel internal constructor(
                         // Avoid fetching other pages when only a pending submission needs reconciliation.
                         val resolvedItems = if (viaVpn) result.items else resolveHistoryItems(current, result.items)
                         currentHistory = resolvedItems
-                        val records = resolvedItems.map(::hubRecord)
+                        // Keep duplicates for submission reconciliation, but never render duplicate list keys
+                        // or authorize a cancellation against an ambiguous server ID.
+                        val records = resolvedItems.groupBy { it.id }.values.map { matches ->
+                            val item = matches.first()
+                            hubRecord(if (matches.size == 1) item else item.copy(cancelPath = null, cancelMethod = null))
+                        }
                         val review = if (viaVpn) accounts.vpnReview(current.id) else null
                         val confirmed = review?.confirmedBy(resolvedItems) == true
                         if (confirmed) accounts.clearVpnReview(current.id)
@@ -620,7 +625,7 @@ class LibraryFeatureViewModel internal constructor(
                 val currentDetails = currentReservation?.let(CurrentReservationDetails::canonicalDetails).orEmpty()
                 val currentRecord = currentReservation?.let { item ->
                     hubRecord(item).copy(details = currentDetails,
-                        canCancel = !viaVpn && item.cancelPath != null && CurrentReservationDetails.isAwaitingCheckIn(item))
+                        canCancel = item.cancelPath != null && CurrentReservationDetails.isAwaitingCheckIn(item))
                 }
                 actionRefreshRequired = false
                 hubState.update { it.copy(currentStatus = user.status, currentDetails = currentDetails,
@@ -654,8 +659,9 @@ class LibraryFeatureViewModel internal constructor(
         }
 
     private fun hubRecord(item: LibraryHistoryItem): HubRecord {
-        historyItems[item.id] = if (viaVpn) item.copy(cancelPath = null) else item
-        return HubRecord(item.id, item.title.ifBlank { "座位记录" }, item.status, item.details, canCancel = !viaVpn && item.cancelPath != null,
+        historyItems[item.id] = item
+        return HubRecord(item.id, item.title.ifBlank { "座位记录" }, item.status, item.details,
+            canCancel = hubState.value.section == HubSection.RESERVATIONS && item.cancelPath != null,
             schedule = item.schedule)
     }
 
@@ -772,10 +778,11 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun cancelRecord(record: HubRecord) {
-        if (viaVpn) return
         if (hubState.value.loading || actionJob?.isActive == true || actionRefreshRequired || !record.canCancel) return
         val item = historyItems[record.id] ?: return
-        if (hubState.value.section != HubSection.RESERVATIONS || item.cancelPath == null) return
+        val hub = hubState.value
+        if (hub.section != HubSection.RESERVATIONS || item.cancelPath == null ||
+            (record != hub.currentReservation && record != hub.selectedRecord && record !in hub.records)) return
         detailsJob?.cancel()
         actionJob = viewModelScope.launch {
             mutationState.value = true

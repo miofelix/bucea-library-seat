@@ -340,6 +340,60 @@ class AccountSessionInstrumentedTest {
         }
     }
 
+    @Test fun webVpnCancellationUsesTheConfirmedRecordWhileWifiOnlyActionsStayDisabled() = runBlocking<Unit> {
+        withContext(Dispatchers.Main) {
+            val store = AccountStore(context).apply { route = AccessRoute.WEB_VPN }
+            val account = store.prepareVpn("209999990051", "", "测试").also(store::saveVpn)
+            val form = """<form action="/seat/reservation/cancel" method="post">
+                <input type="hidden" name="SYNCHRONIZER_TOKEN" value="test-token">
+                <input type="hidden" name="SYNCHRONIZER_URI" value="/seat/history">
+                <input type="hidden" name="id" value="33"></form>"""
+            var posts = 0
+            val api = LibraryFunctionsRepository({ owner, path ->
+                assertEquals(account.id, owner.id)
+                when (path) {
+                    "/self" -> """<input id="sysUsername" value="${account.username}">
+                        <script>var userInfo = '{"currentReservationStatus":"LOC_RESTRICT"}';</script>"""
+                    "/history?type=SEAT" -> """<div class="myReserveList"><dl><dt>明天 08:00 -- 10:00</dt>
+                        <dd><a href="/seat/view?id=33&amp;type=SEAT">图书馆2层二层内环区003D号</a></dd>
+                        ${if (posts == 0) form else ""}<a class="normal">${if (posts == 0) "已预约" else "已取消"}</a></dl></div>"""
+                    else -> error("Unexpected read $path")
+                }
+            }, { owner, path, fields ->
+                assertEquals(account.id, owner.id)
+                assertEquals(AccessRoute.WEB_VPN, owner.route)
+                assertEquals("/reservation/cancel", path)
+                assertEquals("33", fields["id"])
+                posts++
+                """{"status":"success"}"""
+            })
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val scope = ViewModelStore()
+            val vm = LibraryFeatureViewModel(app, null, store, api).also { scope.put("cancel", it) }
+            try {
+                vm.bindAccount(account.id, true)
+                vm.refreshHub()
+                val current = requireNotNull(vm.hub.value.currentReservation)
+                assertTrue(current.canCancel)
+                assertTrue(vm.hub.value.records.single().canCancel)
+                assertTrue(vm.hub.value.requiresLibraryWifi)
+                assertTrue(vm.hub.value.actions.isEmpty())
+                var located: ReservationMapTarget? = null
+                vm.locateRecord(current) { located = it }
+                assertEquals("003D", located?.seatLabel)
+                vm.cancelRecord(current.copy(title = "已失效的确认"))
+                assertEquals(0, posts)
+                vm.cancelRecord(current)
+                assertEquals(1, posts)
+                assertEquals("已取消", vm.hub.value.records.single().status)
+                assertFalse(vm.hub.value.records.single().canCancel)
+                assertNull(vm.hub.value.currentReservation)
+                vm.cancelRecord(current)
+                assertEquals(1, posts)
+            } finally { scope.clear() }
+        }
+    }
+
     @Test fun vpnSelectionRechecksTimesAndRequiresAnotherExplicitConfirmationAfterRenewal() =
         runBookingFixture("renew")
 

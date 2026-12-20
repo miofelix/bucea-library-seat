@@ -76,7 +76,10 @@ class WebVpnPolicyTest {
             "/user/stopUsing", "/checkInFilter/myCheckIn", "/reservation/cancel", "/apiExtend/resSpecial").forEach {
             assertTrue(it, runCatching { WebVpnPolicy.url(it, "GET") }.isFailure)
         }
-        listOf("/map", "/history", "/auth/signIn", "/user/checkIn", "/reservation/cancel").forEach {
+        assertEquals("$proxy/reservation/cancel", WebVpnPolicy.url("/reservation/cancel", "POST").toString())
+        assertNull(WebVpnPolicy.bookingAction("/seat/reservation/cancel"))
+        listOf("/map", "/history", "/auth/signIn", "/user/checkIn", "/reservation/cancel?id=1",
+            "/reservation/cancel/", "/user/cancel", "/reservation/cancelOther").forEach {
             assertTrue(it, runCatching { WebVpnPolicy.url(it, "POST") }.isFailure)
         }
     }

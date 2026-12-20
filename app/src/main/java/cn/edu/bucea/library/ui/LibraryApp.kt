@@ -345,7 +345,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
                     features::selectHubSection, features::loadMoreHistory, onSearch = { layoutSelected = false; tab = 1 },
                     onFavorite = features::prepareFavoriteBooking,
                     onRemoveFavorite = features::removeFavorite, onAction = features::performAction,
-                    onCancelRecord = if (state.viaVpn) null else features::cancelRecord,
+                    onCancelRecord = features::cancelRecord,
                     onOpenRecord = features::openRecord, onDismissRecord = features::dismissRecord,
                     routeSelector = { AccessRouteMenu(state.route,
                         state.canChooseRoute && !seatState.reservationBusy && !mutating && !accountState.busy,
