@@ -86,17 +86,25 @@ class AccountStore(context: Context) {
         return account
     }
 
-    @Synchronized fun bindVpn(username: String, login: String, password: String, label: String): SavedAccount {
+    /** Editing a binding must not replace the working account until native verification succeeds. */
+    @Synchronized internal fun prepareVpn(username: String, login: String, password: String, label: String): SavedAccount {
+        require(route == AccessRoute.WEB_VPN)
         require(username.matches(Regex("[A-Za-z0-9]{4,30}"))) { "请输入正确的图书馆学号" }
         require(login.isNotBlank() && login.length <= 80 && login.none { it.isISOControl() }) { "请输入统一认证账号" }
         val accounts = accounts()
         val old = accounts.find { it.username == username }
-        val bound = SavedAccount(old?.id ?: UUID.randomUUID().toString(), username, old?.password.orEmpty(),
+        return SavedAccount(old?.id ?: UUID.randomUUID().toString(), username, old?.password.orEmpty(),
             label.ifBlank { old?.label ?: "图书馆账号" }, WebVpnCredentials(login, password), route)
+    }
+
+    @Synchronized internal fun saveVpn(bound: SavedAccount) {
+        require(route == AccessRoute.WEB_VPN && bound.vpn != null && bound.route == route)
+        val accounts = accounts()
+        require(accounts.none { it.id != bound.id && it.username == bound.username }) { "账号已经更改，请重新登录" }
         writeAccounts(accounts.filterNot { it.id == bound.id } + bound)
         WebVpnSessions.clear(this, bound.id)
+        setSignedOut(bound.id, false)
         activeAccountId = bound.id
-        return bound
     }
 
     private fun writeAccounts(accounts: List<SavedAccount>) = write("accounts", JSONArray().apply {

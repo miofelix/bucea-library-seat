@@ -1,5 +1,7 @@
 package cn.edu.bucea.library
 
+import cn.edu.bucea.library.data.AccessRoute
+
 data class AccountSummary(
     val id: String, val username: String, val label: String,
     val vpnUsername: String? = null, val hasLibraryPassword: Boolean = true,
@@ -28,4 +30,9 @@ data class LibraryUiState(
     val overview: LibraryOverview? = null,
     val overviewStale: Boolean = true,
     val campusAccess: CampusAccess = CampusAccess.UNKNOWN,
-)
+    val route: AccessRoute = AccessRoute.CAMPUS,
+    val vpnBindingRequested: Boolean = false,
+    val vpnExpired: Boolean = false,
+) {
+    val viaVpn get() = route == AccessRoute.WEB_VPN
+}

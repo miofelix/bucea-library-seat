@@ -8,6 +8,30 @@ class WebVpnPolicyTest {
     private val proxy = WebVpnPolicy.BASE
     private val map = """<input id="sysUsername" value="A123"><a href="/seat/logout">退出</a>"""
 
+    @Test fun aManualCorrectionNeverStoresAnUnverifiedPassword() {
+        val account = SavedAccount("id", "A123", "library", "", WebVpnCredentials("one", "synthetic"), AccessRoute.WEB_VPN)
+        val request = WebVpnSignIn(account, newBinding = true)
+        assertEquals(account, request.accountToVerify())
+        request.manualSso = true
+        assertEquals("", request.accountToVerify().vpn?.password)
+        assertEquals(account.password, request.accountToVerify().password)
+        assertEquals(account.vpn?.username, request.accountToVerify().vpn?.username)
+    }
+
+    @Test fun startupRespectsBindingPasswordPreferenceAndExplicitLogout() {
+        val account = SavedAccount("id", "A123", "library", "", WebVpnCredentials("one", "synthetic"), AccessRoute.WEB_VPN)
+        assertEquals(VpnLoginStep.BIND, vpnLoginStep(null, false, false, true, false))
+        assertEquals(VpnLoginStep.BIND, vpnLoginStep(account.copy(vpn = null), false, true, true, false))
+        assertEquals(VpnLoginStep.SIGNED_OUT, vpnLoginStep(account, true, false, true, false))
+        assertEquals(VpnLoginStep.RESTORE, vpnLoginStep(account, true, true, true, false))
+        assertEquals(VpnLoginStep.RESTORE, vpnLoginStep(account, false, false, false, false))
+        assertEquals(VpnLoginStep.WAIT, vpnLoginStep(account, false, false, false, true))
+        assertEquals(VpnLoginStep.AUTHENTICATE, vpnLoginStep(account, false, false, true, true))
+        val manual = account.copy(vpn = WebVpnCredentials("one", ""))
+        assertEquals(VpnLoginStep.WAIT, vpnLoginStep(manual, false, false, true, true))
+        assertEquals(VpnLoginStep.AUTHENTICATE, vpnLoginStep(manual, false, true, false, true))
+    }
+
     @Test fun onlyTheObservedHostsAndHttpsAreAcceptedForAuthentication() {
         assertNotNull(WebVpnPolicy.authUrl(WebVpnPolicy.PORTAL))
         assertNotNull(WebVpnPolicy.authUrl(WebVpnPolicy.MAP))

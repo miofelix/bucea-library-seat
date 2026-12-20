@@ -33,6 +33,16 @@ internal object WebVpnPolicy {
         https(it) && it.host in setOf("door.bucea.edu.cn", SSO_HOST, LIBRARY_HOST)
     }
 
+    fun allowAuthResource(value: String, method: String): Boolean {
+        val url = authUrl(value) ?: return false
+        if (url.host != LIBRARY_HOST) return true
+        val path = url.encodedPath.removePrefix("/seat")
+        if (method == "POST") return path == "/auth/signIn"
+        if (method != "GET" && method != "HEAD") return false
+        return path !in writes && path != "/logout" && !path.startsWith("/reservation/") &&
+            !path.startsWith("/user/") && !path.startsWith("/checkInFilter/")
+    }
+
     fun isPortalHome(url: HttpUrl) = url.host == "door.bucea.edu.cn" && url.encodedPath == "/site-nav/home"
     fun isMap(url: HttpUrl) = url.host == LIBRARY_HOST && url.encodedPath == "/seat/map"
 

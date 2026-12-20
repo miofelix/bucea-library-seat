@@ -11,6 +11,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -21,17 +22,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository by lazy { LibraryRepository(store, ocr) }
     private val mutableState = MutableStateFlow(LibraryUiState(themeColor = appearanceStore.themeColor))
     val state = mutableState.asStateFlow()
+    private val pendingVpn = MutableStateFlow<WebVpnSignIn?>(null)
+    internal val vpnSignIn = pendingVpn.asStateFlow()
     private var operation: Job? = null
     private var explicitlySignedOut = false
 
     init {
         try { syncAccounts(); refresh() }
         catch (_: Exception) { mutableState.update { it.copy(status = "无法读取账号存储，请清除应用数据后重新添加账号") } }
+        viewModelScope.launch {
+            WebVpnSessions.expired.collect { expired ->
+                val current = state.value
+                if (!current.viaVpn || current.activeAccountId != expired.accountId || !current.authenticated) return@collect
+                if (expired.mismatch) {
+                    mutableState.update { it.copy(authenticated = false, overview = null, vpnExpired = false,
+                        status = VpnIdentityMismatch().message.orEmpty()) }
+                } else {
+                    mutableState.update { it.copy(vpnExpired = true, status = "WebVPN 登录已过期") }
+                }
+            }
+        }
     }
 
     private fun syncAccounts() = mutableState.update { it.copy(
         accounts = store.accounts().map { account -> account.summary() }, activeAccountId = store.activeAccountId,
-        autoLogin = store.autoLogin, autoSwitch = store.autoSwitch,
+        autoLogin = store.autoLogin, autoSwitch = store.autoSwitch, route = store.route,
     ) }
 
     private fun run(block: suspend () -> Unit) {
@@ -41,7 +56,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try { block() }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { mutableState.update {
-                val access = CampusAccessPolicy.afterFailure(it.campusAccess, e)
+                val access = if (it.viaVpn) CampusAccess.UNKNOWN else CampusAccessPolicy.afterFailure(it.campusAccess, e)
                 it.copy(status = if (access == CampusAccess.UNREACHABLE) "暂时无法访问图书馆，请检查校园网络或稍后重试" else repository.userMessage(e),
                     campusAccess = access, authenticated = false,
                     overviewStale = it.overviewStale || access == CampusAccess.UNREACHABLE)
@@ -61,6 +76,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refresh() = run {
+        if (store.route == AccessRoute.WEB_VPN) {
+            connectVpn(explicit = false)
+            return@run
+        }
         val overview = checkCampusAccess()
         val account = store.accounts().find { it.id == store.activeAccountId }
         if (account != null) {
@@ -80,16 +99,118 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Recheck after returning from Wi-Fi settings without interrupting an active operation. */
     fun onForeground() {
         val current = state.value
-        if (CampusAccessPolicy.shouldRetryOnForeground(current.campusAccess, current.busy)) refresh()
+        if (!current.viaVpn && CampusAccessPolicy.shouldRetryOnForeground(current.campusAccess, current.busy)) refresh()
     }
 
     fun login() = run {
+        if (store.route == AccessRoute.WEB_VPN) {
+            connectVpn(explicit = true)
+            return@run
+        }
         val account = store.accounts().find { it.id == store.activeAccountId }
             ?: throw IllegalArgumentException("请先添加图书馆账号")
         checkCampusAccess()
         explicitlySignedOut = false
         store.setSignedOut(account.id, false)
         loginAccounts(account)
+    }
+
+    fun setRoute(route: AccessRoute) {
+        if (state.value.route == route || pendingVpn.value != null) return
+        operation?.cancel()
+        store.activeAccountId?.let(repository::releaseSession)
+        WebVpnSessions.release()
+        store.route = route
+        mutableState.update { it.copy(route = route, authenticated = false, overview = null, overviewStale = true,
+            campusAccess = CampusAccess.UNKNOWN, vpnBindingRequested = false, vpnExpired = false,
+            status = if (it.viaVpn) "正在切换到校园网直连…" else "正在切换到 WebVPN…") }
+        if (route == AccessRoute.WEB_VPN) {
+            run { connectVpn(explicit = false, promptForBinding = true) }
+        } else refresh()
+    }
+
+    private suspend fun connectVpn(explicit: Boolean, promptForBinding: Boolean = false) {
+        val account = store.accounts().find { it.id == store.activeAccountId }
+        val signedOut = account != null && store.isSignedOut(account.id)
+        val initial = vpnLoginStep(account, signedOut, explicit, store.autoLogin, triedRestore = false)
+        if (initial == VpnLoginStep.BIND) {
+            mutableState.update { it.copy(status = "请绑定学校统一认证账号", authenticated = false,
+                vpnBindingRequested = explicit || promptForBinding) }
+            return
+        }
+        if (initial == VpnLoginStep.SIGNED_OUT) {
+            mutableState.update { it.copy(authenticated = false, status = "已退出登录，请手动登录 WebVPN") }
+            return
+        }
+        requireNotNull(account)
+        if (explicit) store.setSignedOut(account.id, false)
+        mutableState.update { it.copy(status = "正在核对 WebVPN 登录状态…") }
+        val overview = repository.verifyVpn(account)
+        if (overview != null) {
+            acceptVpn(overview)
+        } else if (vpnLoginStep(account, false, explicit, store.autoLogin, triedRestore = true) == VpnLoginStep.AUTHENTICATE) {
+            beginVpnSignIn(account, newBinding = false)
+        } else {
+            mutableState.update { it.copy(authenticated = false, status = "请点击登录 WebVPN") }
+        }
+    }
+
+    fun requestVpnBinding() {
+        if (state.value.viaVpn && !state.value.busy) mutableState.update { it.copy(vpnBindingRequested = true) }
+    }
+
+    fun dismissVpnBinding() = mutableState.update { it.copy(vpnBindingRequested = false) }
+
+    fun bindVpn(student: String, username: String, password: String, label: String) {
+        if (!state.value.viaVpn || state.value.busy) return
+        try {
+            val account = store.prepareVpn(student.trim(), username.trim(), password, label.trim())
+            beginVpnSignIn(account, newBinding = true)
+        } catch (error: IllegalArgumentException) {
+            mutableState.update { it.copy(status = error.message ?: "请检查账号信息") }
+        }
+    }
+
+    private fun beginVpnSignIn(account: SavedAccount, newBinding: Boolean) {
+        WebVpnSessions.release()
+        mutableState.update { it.copy(authenticated = false, overview = null, status = "请完成学校统一认证",
+            vpnBindingRequested = false, vpnExpired = false) }
+        pendingVpn.value = WebVpnSignIn(account, newBinding)
+    }
+
+    internal fun cancelVpnSignIn(request: WebVpnSignIn, message: String = "已取消 WebVPN 登录") {
+        if (pendingVpn.value !== request) return
+        pendingVpn.value = null
+        mutableState.update { it.copy(status = message, authenticated = false) }
+    }
+
+    internal fun finishVpnSignIn(request: WebVpnSignIn, cookies: String) {
+        if (pendingVpn.value !== request || !state.value.viaVpn) return
+        pendingVpn.value = null
+        run {
+            mutableState.update { it.copy(status = "正在核对图书馆身份…") }
+            val verified = request.accountToVerify()
+            val overview = repository.verifyVpn(verified, cookies, request.newBinding)
+                ?: throw LoginFailure(FailureKind.PROTOCOL, "无法恢复学校登录状态，请重新登录 WebVPN")
+            syncAccounts()
+            acceptVpn(overview)
+            if (request.newBinding && request.manualSso) mutableState.update {
+                it.copy(status = "已登录。手动认证的密码未保存，会话过期后需再次登录")
+            }
+        }
+    }
+
+    internal suspend fun recognizeVpnCode(image: ByteArray) = ocr.recognize(image)
+
+    fun renewVpn() {
+        if (!state.value.viaVpn || !state.value.vpnExpired) return
+        mutableState.update { it.copy(vpnExpired = false, authenticated = false, overview = null) }
+        refresh()
+    }
+
+    private fun acceptVpn(overview: LibraryOverview) {
+        mutableState.update { it.copy(authenticated = true, status = "已通过 WebVPN 登录图书馆", overview = overview,
+            overviewStale = false, vpnBindingRequested = false, vpnExpired = false, campusAccess = CampusAccess.REACHABLE) }
     }
 
     fun credentialsChanged() {
@@ -156,6 +277,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectAccount(id: String) {
         if (store.accounts().none { it.id == id }) return
+        WebVpnSessions.release()
         operation?.cancel(); store.activeAccountId = id; syncAccounts()
         mutableState.update { it.copy(authenticated = false, overview = it.overview?.copy(displayName = null)) }
         login()
@@ -179,6 +301,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     override fun onCleared() {
         operation?.cancel()
+        WebVpnSessions.release()
         if (ocrResource.isInitialized()) ocr.close()
         super.onCleared()
     }
