@@ -72,12 +72,27 @@ class WebVpnCancellationTest {
         for ((identity, history) in listOf(self.replace("student", "other") to page(), "" to page(),
             self to page(row("已取消", "")), self to page(row("已签到")), self to page(row() + row()),
             self to page(row(number = "99")), self to page(row(action = form.replace("old", ""))),
-            self to page(row().replace("09:00", "12:00")), self to "<p>维护中</p>")) {
+            self to page(row().replace("09:00", "12:00")), self to page(row().replace("007D", "008D")),
+            self to page(row().replace("二层内环区", "二层外环区")), self to "<p>维护中</p>")) {
             val repo = LibraryFunctionsRepository({ _, path -> if (path == "/self") identity else history },
                 { _, _, _ -> error("No POST allowed") })
             val failure = runCatching { repo.cancelHistory(account, original) }.exceptionOrNull()
             assertTrue(failure is IllegalArgumentException || failure is IOException)
         }
+    }
+
+    @Test fun aLostReplyWithoutAReadableRecordCannotBeRetriedWithTheSameToken() = runTest {
+        var posts = 0
+        var reads = 0
+        val repo = LibraryFunctionsRepository({ _, path ->
+            if (path == "/self") self else if (++reads == 2) throw IOException("offline") else page()
+        }, { _, _, _ -> posts++; throw IOException("timeout") })
+        val item = parse()
+        val result = repo.cancelHistory(account, item)
+        assertFalse(result.success)
+        assertTrue(result.outcomeUncertain)
+        assertTrue(runCatching { repo.cancelHistory(account, item) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(1, posts)
     }
 
     @Test fun aMissingOrDifferentCancellationReceiptDoesNotProveSuccess() = runTest {

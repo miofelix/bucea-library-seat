@@ -12,7 +12,9 @@ internal object ReservationHistoryDetails {
         if (!detail.contains(Regex("[:：]")) && isPlace(detail)) "位置：$detail" else detail
     }.distinct()
 
+    fun places(details: List<String>): List<String> = canonical(details).filter(::isPlace)
+
     /** Receipt status and schedule may add context; receipt locations cannot replace history. */
     fun merge(historyDetails: List<String>, detailDetails: List<String>): List<String> =
-        (canonical(historyDetails).filter(::isPlace) + detailDetails.filterNot(::isPlace)).distinct()
+        (places(historyDetails) + detailDetails.filterNot(::isPlace)).distinct()
 }

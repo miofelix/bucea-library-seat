@@ -159,8 +159,9 @@ class LibraryFunctionsRepository(
         }
         if (viaVpn) {
             require(matched.reservationId == record.reservationId && matched.schedule.date == record.schedule.date &&
-                matched.schedule.begin == record.schedule.begin && matched.schedule.end == record.schedule.end) {
-                "预约时段已改变，请同步记录后重试"
+                matched.schedule.begin == record.schedule.begin && matched.schedule.end == record.schedule.end &&
+                ReservationHistoryDetails.places(matched.details) == ReservationHistoryDetails.places(record.details)) {
+                "预约座位或时段已改变，请同步记录后重试"
             }
             val fields = freshDocument.select("form[action][method]").mapNotNull {
                 vpnCancelFields(it, matched.reservationId)

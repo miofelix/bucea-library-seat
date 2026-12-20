@@ -349,14 +349,18 @@ class AccountSessionInstrumentedTest {
                 <input type="hidden" name="SYNCHRONIZER_URI" value="/seat/history">
                 <input type="hidden" name="id" value="33"></form>"""
             var posts = 0
+            var duplicate = true
             val api = LibraryFunctionsRepository({ owner, path ->
                 assertEquals(account.id, owner.id)
                 when (path) {
                     "/self" -> """<input id="sysUsername" value="${account.username}">
                         <script>var userInfo = '{"currentReservationStatus":"LOC_RESTRICT"}';</script>"""
-                    "/history?type=SEAT" -> """<div class="myReserveList"><dl><dt>明天 08:00 -- 10:00</dt>
+                    "/history?type=SEAT" -> {
+                        val row = """<dl><dt>明天 08:00 -- 10:00</dt>
                         <dd><a href="/seat/view?id=33&amp;type=SEAT">图书馆2层二层内环区003D号</a></dd>
-                        ${if (posts == 0) form else ""}<a class="normal">${if (posts == 0) "已预约" else "已取消"}</a></dl></div>"""
+                        ${if (posts == 0) form else ""}<a class="normal">${if (posts == 0) "已预约" else "已取消"}</a></dl>"""
+                        """<div class="myReserveList">${if (duplicate) row + row else row}</div>"""
+                    }
                     else -> error("Unexpected read $path")
                 }
             }, { owner, path, fields ->
@@ -372,6 +376,10 @@ class AccountSessionInstrumentedTest {
             val vm = LibraryFeatureViewModel(app, null, store, api).also { scope.put("cancel", it) }
             try {
                 vm.bindAccount(account.id, true)
+                vm.refreshHub()
+                assertFalse(vm.hub.value.records.single().canCancel)
+                assertTrue(vm.hub.value.currentReservation?.canCancel != true)
+                duplicate = false
                 vm.refreshHub()
                 val current = requireNotNull(vm.hub.value.currentReservation)
                 assertTrue(current.canCancel)

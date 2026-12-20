@@ -575,13 +575,13 @@ class LibraryFeatureViewModel internal constructor(
                         actionRefreshRequired = false
                         // Avoid fetching other pages when only a pending submission needs reconciliation.
                         val resolvedItems = if (viaVpn) result.items else resolveHistoryItems(current, result.items)
-                        currentHistory = resolvedItems
                         // Keep duplicates for submission reconciliation, but never render duplicate list keys
                         // or authorize a cancellation against an ambiguous server ID.
-                        val records = resolvedItems.groupBy { it.id }.values.map { matches ->
+                        currentHistory = resolvedItems.groupBy { it.id }.values.map { matches ->
                             val item = matches.first()
-                            hubRecord(if (matches.size == 1) item else item.copy(cancelPath = null, cancelMethod = null))
+                            if (matches.size == 1) item else item.copy(cancelPath = null, cancelMethod = null)
                         }
+                        val records = currentHistory.map(::hubRecord)
                         val review = if (viaVpn) accounts.vpnReview(current.id) else null
                         val confirmed = review?.confirmedBy(resolvedItems) == true
                         if (confirmed) accounts.clearVpnReview(current.id)
