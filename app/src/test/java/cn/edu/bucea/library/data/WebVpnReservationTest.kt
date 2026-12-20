@@ -84,13 +84,22 @@ class WebVpnReservationTest {
         for (bad in listOf(form.replace("student1", "student2"), form.replace("sysUsername", "other"),
             form.replace("/seat/self", "/seat/other"), form.replace("example-token", ""),
             form.replace("method=\"post\"", "method=\"get\""), form + form,
-            form.replace("action=\"/seat", "action=\"https://invalid.example/seat"))) {
+            form.replace("action=\"/seat", "action=\"https://invalid.example/seat"),
+            form.replace("action=\"/seat", "action=\"${LibraryRepository.BASE_URL}"),
+            form.replace("resSpecial", "resSpecial?target=/other"),
+            form.replace("resSpecial", "resSpecial#different"))) {
             var sent = false
             val repo = LibraryFunctionsRepository({ _, _ -> bad }, { _, _, _ -> error("No writes allowed") })
             val failure = runCatching { repo.reserve(account, repo.prepareReservation(account, selection)) { sent = true } }
             assertTrue(failure.isFailure)
             assertFalse(sent)
         }
+    }
+
+    @Test fun absoluteBookingActionOnTheSelectedProxyIsAcceptedAsARelativePath() = runTest {
+        val page = form.replace("action=\"/seat", "action=\"${WebVpnPolicy.BASE}")
+        val repo = LibraryFunctionsRepository({ _, _ -> page }, { _, _, _ -> error("No writes allowed") })
+        assertEquals("/apiExtend/resSpecial", repo.prepareReservation(account, selection).actionPath)
     }
 
     @Test fun aMockedSuccessfulSubmissionIsCheckedAgainstHistoryWithoutAnotherPost() = runTest {
@@ -123,6 +132,10 @@ class WebVpnReservationTest {
         fun result(body: String) = LibraryFunctionsRepository.parseReservationResult(LibraryHtml.parse(body))
         assertTrue(result("<html><body>Please wait</body></html>").outcomeUncertain)
         assertTrue(result("<div id='msgBoxDIV'><span class='msg'>正在处理</span></div>").outcomeUncertain)
+        assertTrue(result("<div class='errors'>读取预约结果失败，请稍后重试</div>").outcomeUncertain)
+        assertTrue(result("<div class='alert-danger'>网关超时</div>").outcomeUncertain)
+        assertTrue(result("<div id='msgBoxDIV'><span class='msg'>请求失败</span></div>").outcomeUncertain)
+        assertTrue(result("<div class='error'>连接失败</div><p>预约成功</p>").outcomeUncertain)
         val refused = result("<div class='errors'>该座位已被预约</div>")
         assertFalse(refused.success)
         assertFalse(refused.outcomeUncertain)

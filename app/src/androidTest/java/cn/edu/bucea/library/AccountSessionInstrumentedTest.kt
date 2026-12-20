@@ -195,6 +195,8 @@ class AccountSessionInstrumentedTest {
 
     @Test fun vpnLoginPageAfterPostLeadsOnlyToHistory() = runBookingFixture("expired")
 
+    @Test fun vpnGatewayErrorAfterPostRequiresHistoryInsteadOfRetry() = runBookingFixture("gateway")
+
     @Test fun vpnDuplicateHistoryPreventsASecondSubmission() = runBookingFixture("already")
 
     @Test fun vpnRepeatedMatchingRecordsAlsoPreventSubmission() = runBookingFixture("repeated")
@@ -256,6 +258,7 @@ class AccountSessionInstrumentedTest {
                 when (scenario) {
                     "timeout" -> throw java.net.SocketTimeoutException()
                     "expired" -> """<form action="/seat/auth/signIn"></form>"""
+                    "gateway" -> """<div class="errors">读取预约结果失败</div>"""
                     "refused" -> """<div class="errors">座位已被预约</div>"""
                     else -> "<p>预约成功</p>"
                 }

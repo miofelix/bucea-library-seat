@@ -26,6 +26,14 @@ internal object WebVpnPolicy {
     )
     private val writes = setOf("/apiExtend/resSpecial", "/selfRes")
 
+    /** Return a native route only for an exact relative action or the configured proxy URL. */
+    fun bookingAction(value: String): String? {
+        val action = value.trim()
+        return writes.singleOrNull { path ->
+            action == path || action == "/seat$path" || action == "$BASE$path" || action == path.removePrefix("/")
+        }
+    }
+
     fun https(url: HttpUrl): Boolean = url.isHttps && url.port == 443 &&
         url.username.isEmpty() && url.password.isEmpty()
 

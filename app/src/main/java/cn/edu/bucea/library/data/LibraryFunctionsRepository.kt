@@ -291,8 +291,12 @@ class LibraryFunctionsRepository(
         val document = authenticatedPage(account, "/self")
         if (account.route == AccessRoute.WEB_VPN &&
             document.select("#sysUsername").singleOrNull()?.attr("value") != account.username) throw VpnIdentityMismatch()
-        val form = document.selectFirst("form#reserveForm[action]")?.takeIf {
-            LibraryHtml.schoolPath(it.attr("action")) in setOf("/selfRes", "/apiExtend/resSpecial") && it.attr("method").equals("post", true)
+        val form = document.selectFirst("form#reserveForm[action]")?.takeIf { it.attr("method").equals("post", true) }
+            ?: throw LoginFailure(FailureKind.PROTOCOL, "预约接口已变更，请更新应用后重试")
+        val action = form.attr("action")
+        val actionPath = when (account.route) {
+            AccessRoute.WEB_VPN -> WebVpnPolicy.bookingAction(action)
+            AccessRoute.CAMPUS -> LibraryHtml.schoolPath(action)?.takeIf { it in setOf("/selfRes", "/apiExtend/resSpecial") }
         }
             ?: throw LoginFailure(FailureKind.PROTOCOL, "预约接口已变更，请更新应用后重试")
         val fields = form.select("input[type=hidden][name]").associate { it.attr("name") to it.attr("value") }
@@ -308,8 +312,7 @@ class LibraryFunctionsRepository(
         // Verification-enabled installations require a server-validated native challenge.
         val verification = scripts.contains(Regex("""reservationCaptcha[^\n]*(?:\.html|\.append|captcha|Captcha)""")) ||
             form.selectFirst("input[name=authid]")?.attr("value")?.let { it.isNotBlank() && it != "-1" } == true
-        return PreparedReservation(selection, fields, verification, account.id,
-            actionPath = LibraryHtml.schoolPath(form.attr("action"))!!, route = account.route)
+        return PreparedReservation(selection, fields, verification, account.id, actionPath = actionPath, route = account.route)
     }
 
     /** Call only after the user confirms the displayed seat, date and times. */
@@ -590,8 +593,11 @@ class LibraryFunctionsRepository(
             val explicitFailure = document.select(".errors, .error, .alert-danger").any { it.text().isNotBlank() }
             val confirmed = !explicitFailure && !inactiveReceipt && ((activeReceipt && !message.contains("失败")) || message in successMessages)
             if (receipt != null && confirmed && message == "已提交预约，请在我的预约中确认结果") message = "预约成功"
-            val unknown = !confirmed && !explicitFailure && !inactiveReceipt &&
-                listOf("失败", "已满", "不可预约", "无法预约", "不能预约", "已被预约", "已被占用", "冲突").none { it in message }
+            // A gateway can return an HTTP 200 error page after the school received the POST.
+            // Only an explicit booking refusal makes it safe to release the pending review.
+            val refused = listOf("不可预约", "无法预约", "不能预约", "已被预约", "已被占用", "该时段已满",
+                "预约已满", "预约时间冲突", "时段冲突", "已有预约", "不在预约时间").any { it in message }
+            val unknown = !confirmed && (!refused || activeReceipt || inactiveReceipt)
             return ReservationResult(confirmed, message, receipt, outcomeUncertain = unknown)
         }
     }
