@@ -456,8 +456,8 @@ class LibraryFeatureViewModel internal constructor(
                 if (review != null) {
                     searchState.update { it.copy(status = "正在核对已有预约…") }
                     val history = functions.history(current)
-                    if (review.confirmedBy(history.items)) {
-                        feedbackEvents.trySend("我的预约已有相同记录，本次未重复提交")
+                    if (review.alreadyListed(history.items)) {
+                        feedbackEvents.trySend("我的预约已有匹配记录，本次未重复提交")
                         searchState.update { it.copy(selectedSeat = null, status = null) }
                         openReview.value = true
                         return@launch

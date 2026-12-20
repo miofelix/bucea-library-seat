@@ -91,15 +91,8 @@ class LibraryFunctionsRepository(
         if (offset == null) {
             val document = authenticatedPage(account, "/history?type=SEAT")
             val history = parseHistory(document, route = account.route)
-            if (account.route == AccessRoute.WEB_VPN && history.items.isEmpty()) {
-                // Unknown markup cannot establish that a previous request did not create a booking.
-                val list = document.selectFirst(".myReserveList, #myReserveList")?.clone()
-                list?.select("#moreBlock, script, style")?.remove()
-                val text = list?.text()?.trim().orEmpty()
-                if (list == null || (text.isNotEmpty() && listOf("暂无预约", "没有预约", "暂无记录", "暂无数据", "没有记录")
-                        .none { it in text })) {
-                    throw LoginFailure(FailureKind.PROTOCOL, "无法识别我的预约，请稍后刷新或切回校园网直连")
-                }
+            if (account.route == AccessRoute.WEB_VPN && !readableHistory(document, history)) {
+                throw LoginFailure(FailureKind.PROTOCOL, "无法识别我的预约，请稍后刷新或切回校园网直连")
             }
             return history
         }
@@ -365,6 +358,19 @@ class LibraryFunctionsRepository(
     }
 
     companion object {
+        /** A maintenance notice can reuse the same list and row tags as an actual reservation. */
+        private fun readableHistory(document: Document, history: ReservationHistory): Boolean {
+            val list = document.select(".myReserveList, #myReserveList").singleOrNull() ?: return false
+            if (history.items.isNotEmpty()) return history.items.all { item ->
+                item.reservationId != null || item.status in ReservationStatuses.knownLabels ||
+                    item.schedule.date != null || (item.schedule.begin != null && item.schedule.end != null)
+            }
+            val copy = list.clone()
+            copy.select("#moreBlock, script, style").remove()
+            val text = copy.text().trim()
+            return text.isEmpty() || listOf("暂无预约", "没有预约", "暂无记录", "暂无数据", "没有记录").any { it in text }
+        }
+
         /** Extract a relative history path. Neither legacy URLs nor the HTML's host are used for transport. */
         private fun historyPath(target: String, route: AccessRoute, form: Boolean = false): String? {
             val raw = target.trim()

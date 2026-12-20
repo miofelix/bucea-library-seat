@@ -20,25 +20,30 @@ internal data class WebVpnReview(
         return "$title\n$summary"
     }
 
-    /** Do not infer success from a similar seat, a cancellation, a dynamic start or ambiguous results. */
-    fun confirmedBy(items: List<LibraryHistoryItem>): Boolean {
-        if (start == "现在" || room.isBlank() || seat.isBlank()) return false
-        return items.singleOrNull { item ->
-            val schedule = item.schedule
-            if (!CurrentReservationDetails.isAwaitingCheckIn(item) || schedule.date != date ||
-                schedule.begin != start || schedule.end != end) return@singleOrNull false
-            val places = ReservationHistoryDetails.canonical(item.details).filter { placeField.containsMatchIn(it) }
-            val numbers = places.flatMap { line ->
-                seatNumber.findAll(line).map { it.groupValues[1].ifBlank { it.groupValues[2] } }
-            }.distinct()
-            if (numbers.singleOrNull() != seat) return@singleOrNull false
-            places.any { line ->
-                val location = seatNumber.replace(placeField.replaceFirst(line, ""), "")
-                    .trim(' ', '，', ',', '、', '/', '-', '号')
-                location == room || location.endsWith("图书馆$room") ||
-                    listOf(" ", "，", ",", "、", "/").any { location.endsWith(it + room) }
-            }
-        } != null
+    /** Any matching non-terminal row should stop a second booking, even if the list has duplicates. */
+    fun alreadyListed(items: List<LibraryHistoryItem>): Boolean =
+        items.any { !ReservationStatuses.isInactive(it.status) && matches(it) }
+
+    /** A dynamic start or several matching rows need the user's review after a submission. */
+    fun confirmedBy(items: List<LibraryHistoryItem>): Boolean = start != "现在" &&
+        items.singleOrNull { !ReservationStatuses.isInactive(it.status) && matches(it) }
+            ?.let(CurrentReservationDetails::isAwaitingCheckIn) == true
+
+    private fun matches(item: LibraryHistoryItem): Boolean {
+        val schedule = item.schedule
+        if (room.isBlank() || seat.isBlank() || schedule.date != date || schedule.end != end ||
+            (start != "现在" && schedule.begin != start)) return false
+        val places = ReservationHistoryDetails.canonical(item.details).filter { placeField.containsMatchIn(it) }
+        val numbers = places.flatMap { line ->
+            seatNumber.findAll(line).map { it.groupValues[1].ifBlank { it.groupValues[2] } }
+        }.distinct()
+        if (numbers.singleOrNull() != seat) return false
+        return places.any { line ->
+            val location = seatNumber.replace(placeField.replaceFirst(line, ""), "")
+                .trim(' ', '，', ',', '、', '/', '-', '号')
+            location == room || location.endsWith("图书馆$room") ||
+                listOf(" ", "，", ",", "、", "/").any { location.endsWith(it + room) }
+        }
     }
 
     companion object {

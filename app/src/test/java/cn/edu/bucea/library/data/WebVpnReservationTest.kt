@@ -53,6 +53,33 @@ class WebVpnReservationTest {
         assertFalse(WebVpnReview.from(selection.copy(start = LibraryOption("now", "现在"))).confirmedBy(listOf(active)))
     }
 
+    @Test fun blockingADuplicateDoesNotRequireAnUnambiguousReceipt() {
+        val review = WebVpnReview.from(selection)
+        val repeated = listOf(active, active.copy(id = "two"))
+        assertTrue(review.alreadyListed(repeated))
+        assertFalse(review.confirmedBy(repeated))
+        val inUse = listOf(active.copy(status = "已签到"))
+        assertTrue(review.alreadyListed(inUse))
+        assertFalse(review.confirmedBy(inUse))
+        assertTrue(review.copy(start = "现在").alreadyListed(listOf(active)))
+        assertFalse(review.copy(start = "现在").confirmedBy(listOf(active)))
+        assertFalse(review.alreadyListed(listOf(active.copy(status = "已取消"))))
+        assertFalse(review.alreadyListed(listOf(active.copy(schedule = active.schedule.copy(end = "10:30")))))
+        assertFalse(review.alreadyListed(listOf(active.copy(details = listOf("位置：二层内环区 039B号座位")))))
+    }
+
+    @Test fun aHistoryPageMustIdentifyEitherARecordOrAnEmptyList() = runTest {
+        suspend fun history(html: String) = LibraryFunctionsRepository({ _, _ -> html },
+            { _, _, _ -> error("No writes allowed") }).history(account)
+        val empty = """<div class="myReserveList">暂无预约记录</div>"""
+        assertTrue(history(empty).items.isEmpty())
+        assertTrue(history("""<div id="myReserveList"><dl><dd><span class="normal">已取消</span></dd></dl></div>""").items.isNotEmpty())
+        for (invalid in listOf(empty + empty, """<div class="myReserveList"><dl><dd>系统维护中</dd></dl></div>""",
+            """<div class="myReserveList"><dl><dd>请稍后重试</dd></dl><dl><dd>时间：09:00 - 11:00</dd></dl></div>""")) {
+            assertTrue(runCatching { history(invalid) }.exceptionOrNull() is LoginFailure)
+        }
+    }
+
     @Test fun anUnverifiedFormNeverReachesTheDispatchCallback() = runTest {
         for (bad in listOf(form.replace("student1", "student2"), form.replace("sysUsername", "other"),
             form.replace("/seat/self", "/seat/other"), form.replace("example-token", ""),

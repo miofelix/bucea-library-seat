@@ -197,7 +197,11 @@ class AccountSessionInstrumentedTest {
 
     @Test fun vpnDuplicateHistoryPreventsASecondSubmission() = runBookingFixture("already")
 
+    @Test fun vpnRepeatedMatchingRecordsAlsoPreventSubmission() = runBookingFixture("repeated")
+
     @Test fun vpnUnknownHistoryFormatPreventsBookingButRetainsTheChoice() = runBookingFixture("unknown-history")
+
+    @Test fun vpnUnrecognizableHistoryRowsCannotAuthorizeSubmission() = runBookingFixture("invalid-rows")
 
     @Test fun anExplicitRefusalDoesNotGetReportedAsAnUncertainOrSuccessfulBooking() =
         runBookingFixture("refused")
@@ -216,6 +220,9 @@ class AccountSessionInstrumentedTest {
             var starts = 0
             var historyReads = 0
             var failPreparation = scenario == "renew"
+            val existing = """<dl><dt>$date</dt>
+                <dd>时间：10:00 - 11:00</dd><dd>位置：二层内环区 038B号座位</dd>
+                <dd><span class="normal">待签到</span></dd></dl>"""
             val actions = LibraryFunctionsRepository({ _, path ->
                 when (path.substringBefore('?')) {
                     "/freeBook/ajaxGetTime" -> { starts++; """<a time="600">10:00</a>""" }
@@ -229,11 +236,15 @@ class AccountSessionInstrumentedTest {
                     }
                     "/history" -> {
                         historyReads++
-                        if (scenario == "unknown-history") """<div class="myReserveList"><article>不同的记录格式</article></div>"""
-                        else if (scenario != "already" && (scenario != "renew" || posts == 0)) """<div class="myReserveList"></div>"""
-                        else """<div class="myReserveList"><dl><dt>$date</dt>
-                           <dd>时间：10:00 - 11:00</dd><dd>位置：二层内环区 038B号座位</dd>
-                           <dd><span class="normal">待签到</span></dd></dl></div>"""
+                        val rows = when (scenario) {
+                            "unknown-history" -> "<article>不同的记录格式</article>"
+                            "invalid-rows" -> "<dl><dd>无法读取，请稍后再试</dd></dl>"
+                            "repeated" -> existing.repeat(2)
+                            "already" -> existing
+                            "renew" -> if (posts > 0) existing else ""
+                            else -> ""
+                        }
+                        """<div class="myReserveList">$rows</div>"""
                     }
                     else -> error("Unexpected read")
                 }
@@ -266,11 +277,11 @@ class AccountSessionInstrumentedTest {
                 select()
                 assertEquals(0, posts)
                 vm.confirmReservation()
-                if (scenario == "already" || scenario == "unknown-history") {
+                if (scenario in setOf("already", "repeated", "unknown-history", "invalid-rows")) {
                     assertEquals(0, posts)
                     assertNull(store.vpnReview(account.id))
                     assertEquals(1, historyReads)
-                    if (scenario == "already") {
+                    if (scenario == "already" || scenario == "repeated") {
                         assertTrue(vm.reviewRequested.value)
                         assertNull(vm.search.value.selectedSeat)
                     } else {
