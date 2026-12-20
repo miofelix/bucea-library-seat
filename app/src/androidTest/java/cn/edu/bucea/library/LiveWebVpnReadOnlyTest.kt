@@ -76,7 +76,7 @@ class LiveWebVpnReadOnlyTest {
     @Test fun opensOfficialPortal() = runBlocking {
         requireOptIn("live_vpn_portal")
         val manual = SavedAccount("test", "0000", "", "", WebVpnCredentials("0000", ""), AccessRoute.WEB_VPN)
-        assertTrue(openBrowser(manual, portalOnly = true).isEmpty())
+        withBrowser(manual, portalOnly = true) { session, _ -> assertTrue(session.isEmpty()) }
     }
 
     @Test fun verifiesMapSessionRestoresItAndStopsBeforeSubmission() = runBlocking<Unit> {
@@ -93,8 +93,7 @@ class LiveWebVpnReadOnlyTest {
             vault.route = AccessRoute.WEB_VPN
             // The actual password is only used by this foreground login, never persisted by this test.
             val account = vault.prepareVpn(credentials.username, "", "只读验证")
-            val cookies = openBrowser(account.copy(vpn = credentials), portalOnly = false)
-            DdddOcr(context).use { ocr ->
+            withBrowser(account.copy(vpn = credentials), portalOnly = false) { cookies, ocr ->
                 val repo = LibraryRepository(vault, ocr)
                 assertNotNull("Map identity was not confirmed", repo.verifyVpn(account, cookies, newBinding = true))
                 WebVpnSessions.release()
@@ -389,7 +388,10 @@ class LiveWebVpnReadOnlyTest {
         } ?: throw AssertionError("Not visible in the sandbox: $label")
     }
 
-    private suspend fun openBrowser(account: SavedAccount, portalOnly: Boolean): String {
+    // Keep the isolated activity in front until native reads finish. On some devices a
+    // background instrumentation process is frozen within seconds and loses open sockets.
+    private suspend fun withBrowser(account: SavedAccount, portalOnly: Boolean,
+        checkSession: suspend (String, DdddOcr) -> Unit) {
         val result = CompletableDeferred<String>()
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
@@ -408,9 +410,10 @@ class LiveWebVpnReadOnlyTest {
             onError = { result.completeExceptionally(AssertionError("$it ($steps)")) },
         )
         var browser: WebView? = null
-        return try {
+        try {
             instrumentation.runOnMainSync {
                 activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                activity.setContent { LibraryTheme(AppThemeColor.BUCEA_PURPLE) { Text("正在进行只读验证…") } }
                 browser = auth.create(activity).apply { alpha = 0f }
                 activity.addContentView(browser, ViewGroup.LayoutParams(-1, -1))
             }
@@ -425,7 +428,7 @@ class LiveWebVpnReadOnlyTest {
                 assertNotNull("No first-party login image found", bytes)
                 assertTrue("No four-digit recognition result", ocr.recognize(requireNotNull(bytes)).trim().matches(Regex("[0-9]{4}")))
             }
-            session
+            checkSession(session, ocr)
         } finally {
             instrumentation.runOnMainSync {
                 browser?.let { (it.parent as? ViewGroup)?.removeView(it) }
