@@ -1,30 +1,35 @@
 # Android 发布
 
-APK 的构建、签名和 GitHub 发布在保存原签名密钥的开发机上执行；发布后由 GitHub Actions 将成品与清单分发到 Cloudflare R2，官网由 Cloudflare Pages 托管。版本在 `app/build.gradle.kts` 中维护，本次版本为 **1.0.5 / versionCode 19**，每次后续更新递增 `versionCode`。本次更新让应用更新按设备 ABI 优先选择对应安装包，并保留通用包回退，发行说明见 [releases/1.0.5.md](releases/1.0.5.md)。本次构建、签名、设备和公网验证进度见 [RELEASE_VALIDATION_1.0.5.md](RELEASE_VALIDATION_1.0.5.md)。
+版本由 `app/build.gradle.kts` 维护。当前测试版是 **1.0.8 / versionCode 22**，更新说明见 [releases/1.0.8.md](releases/1.0.8.md)。在保存原签名密钥的开发机上构建、签名和上传，发布后由 GitHub Actions 将成品分发到 Cloudflare R2 并部署官网。测试版和正式版使用同一更新清单。
 
 ## 构建
 
-使用 JDK 17、Android SDK 和项目 Gradle Wrapper：
+使用 JDK 17、Android SDK 和项目 Gradle Wrapper。下列命令会在本地检查并暂存测试版。
 
 ```sh
 python3 -m unittest discover -s tools/tests -v
-./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :app:lint :app:lintRelease
-./gradlew -PreleaseDistributions=true -PreleaseTag=v1.0.5 -PreleaseNotesFile=docs/releases/1.0.5.md :app:stageReleaseApk
+python3 -m unittest discover -s .github/scripts -p 'test_*.py' -v
+node --check website/script.js
+./gradlew :app:check :app:assembleDebug :app:assembleDebugAndroidTest :app:assembleRelease \
+  :app:testDebugUnitTest :app:testReleaseUnitTest :app:lintDebug :app:lintRelease
+./gradlew -PreleaseDistributions=true -PreleaseTag=v1.0.8-beta.1 \
+  -PreleaseNotesFile=docs/releases/1.0.8.md :app:stageBetaApk
+(cd app/build/outputs/beta-release && shasum -a 256 -c SHA256SUMS)
 ```
 
-有日常数据的真机不要使用会在测试结束时卸载目标 App 的 `connectedDebugAndroidTest`；应通过 `adb install -r` 显式覆盖安装已构建的 APK，再调用 `am instrument` 运行测试，避免自动卸载清理本机数据。
+在有日常数据的真机上使用 [隔离测试包](WEBVPN.md#测试与构建)。先生成与该包名匹配的签名测试样本，构建后检查实际包名，再用 `adb -s <设备序列号>` 指定测试设备。避免使用会卸载目标应用的 `connectedDebugAndroidTest`。联网读写测试按授权范围逐项选择。
 
-正式版产物位于 `app/build/outputs/release/`：
+测试版产物位于 `app/build/outputs/beta-release/`，共七个附件。
 
-- `BUCEA-Library-Seat-v1.0.4.apk`
-- `BUCEA-Library-Seat-v1.0.4-arm64-v8a.apk`
-- `BUCEA-Library-Seat-v1.0.4-armeabi-v7a.apk`
-- `BUCEA-Library-Seat-v1.0.4-x86.apk`
-- `BUCEA-Library-Seat-v1.0.4-x86_64.apk`
+- `BUCEA-Library-Seat-v1.0.8.apk`
+- `BUCEA-Library-Seat-v1.0.8-arm64-v8a.apk`
+- `BUCEA-Library-Seat-v1.0.8-armeabi-v7a.apk`
+- `BUCEA-Library-Seat-v1.0.8-x86.apk`
+- `BUCEA-Library-Seat-v1.0.8-x86_64.apk`
 - `SHA256SUMS`
 - `update.json`
 
-正式版使用 `-PreleaseDistributions=true :app:stageReleaseApk`，同时产生通用包与四种完整独立 APK；分架构包无需安装其他 split 文件。可用 `-PreleaseTag=v1.0.4` 和 `-PreleaseNotesFile=docs/releases/1.0.4.md` 指定标签和说明；测试版另用 `:app:stageBetaApk`，输出到 `app/build/outputs/beta-release/`。不传 `releaseDistributions` 时可暂存单通用包。`update.json` 保留通用包字段，增加 `apkVariants` 列表；`SHA256SUMS` 列出五个 APK。暂存工具验证五包的实际 ABI、相同版本、签名和非调试状态。同一版本的补发也需要先增加 `versionCode`，已发布的资产禁止覆盖替换。
+正式版使用 `:app:stageReleaseApk`，输出到 `app/build/outputs/release/`。启用 `-PreleaseDistributions=true` 后会同时产生通用包与四个可以独立安装的分架构包。暂存工具核验每个包的架构、版本、签名和非调试状态。发布新包要递增 `versionCode` 并更换标签，不能替换历史资产。
 
 默认压缩原生库，由 Android 在安装时一次性解压当前架构，保留原始 ONNX 推理引擎和离线模型；可用 `-PcompressNativeLibraries=false` 构建未压缩原生库的对照包。体积、安装占用取舍和后续优化评估见 [APK_SIZE.md](APK_SIZE.md)。
 
@@ -34,15 +39,15 @@ python3 -m unittest discover -s tools/tests -v
 
 ## 上传
 
-先审查并推送将要发布的提交，再使用已经验证的七个附件。`tools/publish_release.py` 在草稿中上传五个 APK 和两份元数据，逐项核对远端文件名、大小和摘要后才发布；它拒绝已有标签，并在任何远端写入前重新验证本地大小和摘要：
+确认工作区干净、测试通过、签名包和发布提交一致后，将该提交推送到 `main`。以下命令会先创建 GitHub 草稿，再上传五个安装包和两份元数据。工具核对全部远端附件的名称、大小和摘要后才会公开发布。
 
 ```sh
-python3 tools/publish_release.py --directory app/build/outputs/release --tag v1.0.4 --target <已审查并推送的40位提交SHA> --notes docs/releases/1.0.4.md
+python3 tools/publish_release.py --directory app/build/outputs/beta-release \
+  --tag v1.0.8-beta.1 --target "$(git rev-parse HEAD)" \
+  --notes docs/releases/1.0.8.md --prerelease
 ```
 
-正式版使用 `v1.0.4` 标签且不传 `--prerelease`；测试版需使用对应测试标签并传入该参数。发布脚本使用 `gh` 的当前授权。如果上传失败，草稿会保留，检查附件后人工完成或删除草稿重试。不要用 `--clobber` 替换已发布资产。
-
-Release 标题使用 `北建大图书馆选座 v1.0.4`，按正式版发布。APK 附件统一命名为 `BUCEA-Library-Seat-vx.x.x.apk`，分架构包在版本后追加 `-arm64-v8a`、`-armeabi-v7a`、`-x86` 或 `-x86_64`。版本来自 APK 的三段 `versionName`；测试版标签的 `-beta.N` 不进入安装包文件名，打包与上传工具会强制校验。同一文件名同时写入 `update.json` 和 `SHA256SUMS`。GitHub 上传会清理中文附件名，尝试修改远端名称也未成功；按用户最新要求，英文格式取代此前的中文命名约定，后续统一沿用。历史已发布附件不改名、不替换。
+测试版使用 `--prerelease`，正式版省略该参数并使用正式标签。APK 文件名仅含三段 `versionName`，测试标签的 `-beta.N` 不进入文件名。上传失败时先核对草稿与本地包，不要覆盖已发布资产。
 
 1.0.0 的历史 Android 16 / API 36 验收见 [ADB_ACCEPTANCE_1.0.0.md](ADB_ACCEPTANCE_1.0.0.md)，版本递增前的分阶段界面验收见 [ADB_ACCEPTANCE_UI_2026-10-15.md](ADB_ACCEPTANCE_UI_2026-10-15.md)。先前客户端自动重检的修复验收见 [CAMPUS_ACCESS_DIAGNOSIS.md](CAMPUS_ACCESS_DIAGNOSIS.md)，先前公开更新结果见 [ADB_ACCEPTANCE_0.3.5.md](ADB_ACCEPTANCE_0.3.5.md)。Android 8 / API 26 设备验证仍未完成，图书馆内部 Wi-Fi 的实际签到、暂离、返回、续约与结束使用验证见 [CHECKIN_VALIDATION_2026-10-20.md](CHECKIN_VALIDATION_2026-10-20.md)。不能将模拟任务或安装器测试记作公开网络更新成功。
 

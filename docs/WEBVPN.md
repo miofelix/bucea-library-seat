@@ -1,6 +1,6 @@
 # WebVPN 使用与验收记录
 
-2026 年 12 月 20 日在一加 13T（PKX110，Android API 37）上验证。当前开发分支的隔离调试包为 `cn.edu.bucea.library.sandbox`，版本 `1.0.7-sandbox`，桌面名称为「选座调试版」。它可以和正式版共存，两者各自保存账号和设置。
+1.0.8 测试版支持 WebVPN。2026 年 12 月 20 日在一加 13T（PKX110，Android API 37）上验证。使用独立的自动化测试包运行真机测试，日常使用的账号和预约保持原样。
 
 **已实测到预约提交前。** 真机完成了学校统一认证、图书馆身份核验、首页区域汇总、自选查询、地图和时段选择、预约表单读取、查看「我的」四个栏目及重开应用恢复会话。预约写入、超时和重试保护使用模拟响应测试。尚未向学校提交真实预约，也没有取消预约、签到或修改密码。
 
@@ -24,7 +24,13 @@
 
 首页优先显示学校发布的概况。实测 WebVPN 地图和自选页没有返回这三项公开指标。应用在当天全部区域均读取完整、各类座位数相符且状态明确时，汇总空闲、使用中和已预约座位，并注明数据来源。仅限现场的座位单独列在各区域中。数据缺失时显示「—」，实际为零时显示「0」。
 
-取消预约、暂离、返回、结束使用和续约等操作仍需校园网直连。签到需到馆并连接图书馆内部 Wi-Fi。切换时如缺少目标线路的密码，可直接补填。取消填写会保留当前已登录的会话和页面。切换成功且学号一致时，会重新读取当前页面的数据。
+切换时如缺少目标线路的密码，可直接补填。取消填写会保留当前已登录的会话和页面。切换成功且学号一致时，会重新读取当前页面的数据。暂离、返回、结束使用和续约仍需校园网直连。签到需到馆并连接图书馆内部 Wi-Fi。
+
+## 查看位置和取消预约
+
+在「我的预约」点当前预约的「查看座位位置」、时间线上的定位图标，或打开详情点「查看座位位置」。地图会高亮预约座位。学校有时把同一楼层写两次，两种连接现在都能识别这种写法。历史日期的地图已下线时，应用会注明正在使用今天的布局。区域或座位无法唯一确定时会提示原因。
+
+WebVPN 下，学校提供有效取消表单的待签到预约会显示「取消预约」。即使签到受网络限制，仍可打开取消确认框。点「保留预约」只会关闭弹窗。点「确认取消预约」后，应用重新核对学号、预约编号、日期、时段、座位和表单，最多发送一次请求。只有同一条学校记录变为已取消，应用才会确认取消成功。遇到结果待核对，请先刷新记录，不要重复提交。
 
 ## 登录、退出和异常恢复
 
@@ -55,7 +61,8 @@
 | 开始时间 | `GET /freeBook/ajaxGetTime?id=…&date=…` | 读取指定座位和日期的选项，样本有 30 项 |
 | 结束时间 | `GET /apiExtend/getEndTime?start=…&seat=…&date=…` | 按选择的开始时间读取，样本有 16 项 |
 | 预约准备 | `GET /self` | 核对学号及唯一的 `reserveForm`，确认存在 `SYNCHRONIZER_TOKEN` 及 `SYNCHRONIZER_URI=/seat/self`。观察到表单指向 `POST /seat/apiExtend/resSpecial`，未执行 |
-| 我的预约 | `GET /history?type=SEAT` | 此页没有 `#sysUsername`，沿用已验证会话，检查 `.myReserveList` 结构并展示只读记录 |
+| 我的预约 | `GET /history?type=SEAT` | 此页没有 `#sysUsername`，沿用已验证会话，检查 `.myReserveList` 结构。实测已有预约可打开正确地图并高亮座位 |
+| 取消准备 | `GET /self`、`GET /history?type=SEAT` | 观察到学校提供 `POST /seat/reservation/cancel` 表单，包含预约编号及两个校验字段。实测按钮可用，未提交 |
 
 ## 测试与构建
 
@@ -83,10 +90,12 @@ adb shell am instrument -w \
   cn.edu.bucea.library.sandbox.instrumented.test/androidx.test.runner.AndroidJUnitRunner
 ```
 
-### 验证结果
+运行隔离包的更新校验和下载测试前，先执行 `python3 tools/create_update_test_fixtures.py --sdk "$ANDROID_HOME" --isolated-qa`，再构建测试 APK。测试样本按包名分别生成。
 
-- Debug 和 Release 各通过 183 项单元测试，APK 签名校验通过。Lint 两种构建均为 0 个错误，分别有 39 和 40 个警告。
-- 真机回归共通过 165 项，包括 111 项账号、地图、预约等功能测试，8 项文件共享与存储隔离测试和 46 项界面测试。另行运行的 3 项学校联网检查不计入这 165 项。界面测试包括已登录首页内容一致、两种选座模式切换、四个栏目和连接菜单，在 320dp 宽、1.6 倍字体下复核布局。
+### 1.0.8 验证结果
+
+- 真机功能回归覆盖账号、地图、预约、更新下载、签名校验和界面交互。另行运行 3 项学校联网检查。界面测试包括已登录首页内容一致、两种选座模式切换、四个栏目和连接菜单，在 320dp 宽、1.6 倍字体下复核布局。
+- [WebVpnCancellationTest](../app/src/test/java/cn/edu/bucea/library/data/WebVpnCancellationTest.kt) 覆盖取消表单、身份和预约变化、并发点击、回读结果、网络中断与明确拒绝。[ReservationMapTargetTest](../app/src/test/java/cn/edu/bucea/library/data/ReservationMapTargetTest.kt) 覆盖两种连接下的新版区域列表、重复楼层、同名区域和历史布局。
 - [WebVpnReservationTest](../app/src/test/java/cn/edu/bucea/library/data/WebVpnReservationTest.kt) 和 [AccountSessionInstrumentedTest](../app/src/androidTest/java/cn/edu/bucea/library/AccountSessionInstrumentedTest.kt) 使用模拟响应覆盖成功回读、过期重登、重复记录、异常表单、超时、中断后恢复、网关错误和明确拒绝。它们不向学校提交预约。
 - [LiveWebVpnReadOnlyTest](../app/src/androidTest/java/cn/edu/bucea/library/LiveWebVpnReadOnlyTest.kt) 仅允许在未配置账号的自动化测试包中显式开启联网检查。测试登录数据一次性读入，不放在命令行参数、测试资源或仓库中。完整界面验证在选择时段后关闭面板，继续检查自选、我的四个栏目、取消切换后保留会话、首页汇总和重启恢复。实测一次学校认证响应超时，单独复查门户并重新登录后通过。全程未点击提交预约。
 
