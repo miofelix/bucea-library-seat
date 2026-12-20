@@ -152,10 +152,19 @@ class LibraryHubUiInstrumentedTest {
                 val titleBounds = Rect().apply { title.getBoundsInScreen(this) }
                 val windowBounds = Rect().apply { requireNotNull(automation.rootInActiveWindow).getBoundsInScreen(this) }
                 assertTrue("The complete Wi-Fi title must remain within the screen at $fontScale font scale", windowBounds.contains(titleBounds))
-                val settings = findWithScroll("Wi-Fi settings must remain fully available at $fontScale font scale") { findText("打开 Wi-Fi 设置") }
-                val settingsBounds = Rect().apply { requireNotNull(clickableParent(settings)).getBoundsInScreen(this) }
-                val refresh = findWithScroll("The reconnect refresh must remain fully available at $fontScale font scale") { findText("已连接，刷新状态") }
-                val refreshBounds = Rect().apply { requireNotNull(clickableParent(refresh)).getBoundsInScreen(this) }
+                // Scrolling to the lower button changes the first one's screen coordinates.
+                // Compare both touch targets in a single accessibility snapshot after scrolling.
+                findWithScroll("The reconnect refresh must remain fully available at $fontScale font scale") { findText("已连接，刷新状态") }
+                instrumentation.waitForIdleSync()
+                val visible = nodes()
+                fun buttonBounds(label: String): Rect {
+                    val node = requireNotNull(visible.firstOrNull { matchesText(it, label) }) { "$label is not visible at $fontScale" }
+                    return Rect().apply { requireNotNull(clickableParent(node)).getBoundsInScreen(this) }
+                }
+                val settingsBounds = buttonBounds("打开 Wi-Fi 设置")
+                val refreshBounds = buttonBounds("已连接，刷新状态")
+                assertTrue("Both Wi-Fi controls must fit the viewport",
+                    windowBounds.contains(settingsBounds) && windowBounds.contains(refreshBounds))
                 if (fontScale > 1.2f) {
                     assertTrue("Large text must stack the two Wi-Fi actions without crowding", refreshBounds.top >= settingsBounds.bottom)
                 } else {
