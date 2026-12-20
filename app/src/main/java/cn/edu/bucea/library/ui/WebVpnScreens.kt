@@ -58,6 +58,7 @@ internal fun WebVpnCard(
 ) {
     val account = state.accounts.firstOrNull { it.id == state.activeAccountId }
     val bound = account?.vpnUsername != null
+    val needsSelection = account == null && state.accounts.isNotEmpty()
     LibraryCard {
         Text(account?.let { "${it.label.ifBlank { "图书馆账号" }} · ${it.username}" } ?: "校外访问图书馆",
             color = Ink, style = MaterialTheme.typography.titleMedium)
@@ -66,9 +67,11 @@ internal fun WebVpnCard(
         if (!state.authenticated) {
             Text("使用学校统一身份认证。登录后将核对图书馆学号，直接进入布局选座。",
                 color = Muted, style = MaterialTheme.typography.bodySmall)
-            Button(onClick = onLogin, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = RoundedCornerShape(12.dp)) { Text(if (bound) "登录 WebVPN" else "绑定 WebVPN") }
-            if (state.accounts.isNotEmpty()) TextButton(onClick = onAccounts, enabled = !state.busy,
+            Button(onClick = if (needsSelection) onAccounts else onLogin, enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
+                Text(if (needsSelection) "选择账号" else if (bound) "登录 WebVPN" else "绑定 WebVPN")
+            }
+            if (account != null) TextButton(onClick = onAccounts, enabled = !state.busy,
                 modifier = Modifier.fillMaxWidth()) { Text("管理账号与绑定") }
         } else {
             Button(onClick = onOpenMap, enabled = !state.busy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

@@ -13,8 +13,10 @@ import cn.edu.bucea.library.data.VpnLoginRequired
 import cn.edu.bucea.library.data.WebVpnReview
 import cn.edu.bucea.library.data.models.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import cn.edu.bucea.library.data.AccountStore
 import cn.edu.bucea.library.data.AccessRoute
 import cn.edu.bucea.library.data.SessionCookieJar
@@ -108,6 +110,80 @@ class AccountSessionInstrumentedTest {
         assertTrue(runCatching { store.saveVpnReview(a.id, pending) }.isFailure)
         store.delete(a.id)
         assertNull(AccountStore(context).vpnReview(a.id))
+    }
+
+    @Test fun webVpnLoginFailuresAndDeletionNeverSelectAnotherStudent() = runBlocking<Unit> {
+        withContext(Dispatchers.Main) {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val store = AccountStore(context)
+            store.route = AccessRoute.WEB_VPN
+            store.autoSwitch = true
+            val first = store.prepareVpn("209999990033", "one", "first-fake-password", "甲").also(store::saveVpn)
+            val second = store.prepareVpn("209999990034", "two", "second-fake-password", "乙").also(store::saveVpn)
+            val lifecycle = ViewModelStore()
+            // A foreground sign-in request is observed without rendering any WebView or contacting the school.
+            val vm = MainViewModel(app, store).also { lifecycle.put("fake-vpn-owner", it) }
+            try {
+                val automatic = withTimeout(5_000) { vm.vpnSignIn.first { it != null }!! }
+                assertEquals(second.id, automatic.account.id)
+                vm.cancelVpnSignIn(automatic, "模拟认证失败")
+                assertNull(vm.vpnSignIn.value)
+                assertEquals(second.id, store.activeAccountId)
+                vm.setAutoSwitch(false)
+                assertTrue(store.autoSwitch)
+                vm.deleteAccount(second.id)
+                assertNull(store.activeAccountId)
+                assertNull(vm.state.value.activeAccountId)
+                assertNull(vm.vpnSignIn.value)
+                assertEquals(first.id, vm.state.value.accounts.single().id)
+                store.setSignedOut(first.id, true)
+                vm.selectAccount(first.id)
+                val explicit = requireNotNull(vm.vpnSignIn.value)
+                assertEquals(first.id, explicit.account.id)
+                vm.cancelVpnSignIn(explicit)
+                vm.refresh()
+                assertTrue(store.isSignedOut(first.id))
+                assertNull(vm.vpnSignIn.value)
+                assertFalse(vm.state.value.authenticated)
+                assertTrue(vm.state.value.status.contains("已退出"))
+            } finally { lifecycle.clear() }
+        }
+    }
+
+    @Test fun offlineLogoutClearsBothRoutesForOnlyOneStudentAndPausesAutoLogin() = runBlocking<Unit> {
+        withContext(Dispatchers.Main) {
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val store = AccountStore(context)
+            val first = store.save("209999990035", "library-example", "甲")
+            val second = store.save("209999990036", "library-other", "乙")
+            store.route = AccessRoute.WEB_VPN
+            store.saveVpn(store.prepareVpn(second.username, "two", "second-fake-password", ""))
+            store.saveVpn(store.prepareVpn(first.username, "one", "first-fake-password", ""))
+            store.setSignedOut(first.id, true)
+            val lifecycle = ViewModelStore()
+            val vm = MainViewModel(app, store).also { lifecycle.put("fake-logout", it) }
+            try {
+                // No activated WebVPN session. The real transport must refuse before network I/O.
+                WebVpnSessions.release()
+                store.setSignedOut(first.id, false)
+                for (id in listOf(first.id, second.id)) {
+                    store.saveCookies(id, "fake-campus")
+                    store.saveCookies("vpn_$id", "fake-vpn")
+                }
+                vm.logout()
+                withTimeout(5_000) { vm.state.first { !it.busy } }
+                assertTrue(store.isSignedOut(first.id))
+                assertFalse(store.isSignedOut(second.id))
+                assertEquals("[]", store.cookies(first.id))
+                assertEquals("[]", store.cookies("vpn_${first.id}"))
+                assertEquals("fake-campus", store.cookies(second.id))
+                assertEquals("fake-vpn", store.cookies("vpn_${second.id}"))
+                assertEquals("first-fake-password", store.accounts().first { it.id == first.id }.vpn?.password)
+                vm.refresh()
+                assertNull(vm.vpnSignIn.value)
+                assertEquals(first.id, store.activeAccountId)
+            } finally { lifecycle.clear() }
+        }
     }
 
     @Test fun vpnSelectionRechecksTimesAndRequiresAnotherExplicitConfirmationAfterRenewal() =

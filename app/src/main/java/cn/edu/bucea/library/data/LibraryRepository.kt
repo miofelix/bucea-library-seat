@@ -196,10 +196,14 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
     internal suspend fun verifyVpn(account: SavedAccount, cookieHeader: String? = null,
         newBinding: Boolean = false): LibraryOverview? = withContext(Dispatchers.IO) {
         require(account.route == AccessRoute.WEB_VPN && store.route == account.route && account.vpn != null)
-        if (newBinding) require(!cookieHeader.isNullOrBlank()) else checkRoute(account)
+        when {
+            newBinding -> require(!cookieHeader.isNullOrBlank())
+            cookieHeader != null -> require(store.activeAccountId == account.id)
+            else -> checkRoute(account)
+        }
         val candidate = WebVpnSessions.candidate(store, account, cookieHeader) ?: return@withContext null
         val body = try {
-            vpnExchange(account, candidate, "/map", newBinding = newBinding)
+            vpnExchange(account, candidate, "/map", verifying = true)
         } catch (_: VpnLoginRequired) {
             if (!newBinding) WebVpnSessions.clear(store, account.id)
             return@withContext null
@@ -208,20 +212,27 @@ class LibraryRepository(private val store: AccountStore, private val ocr: DdddOc
             throw error
         }
         currentCoroutineContext().ensureActive()
-        if (newBinding) store.saveVpn(account)
+        if (newBinding) store.saveVpn(account) else {
+            // A cancelled or rejected login must not undo the user's explicit logout.
+            check(store.activeAccountId == account.id && store.route == account.route)
+            if (cookieHeader != null) store.setSignedOut(account.id, false)
+        }
         WebVpnSessions.activate(store, candidate)
         LibraryHtml.overview(LibraryHtml.parse(body))
     }
 
     private suspend fun vpnExchange(account: SavedAccount, session: WebVpnSessions.Session,
-        path: String, form: FormBody? = null, newBinding: Boolean = false): String {
+        path: String, form: FormBody? = null, verifying: Boolean = false): String {
         val method = if (form == null) "GET" else "POST"
         val request = Request.Builder().url(WebVpnPolicy.url(path, method)).method(method, form?.let(::SingleSubmissionBody)).build()
         val client = vpnClient.newBuilder().cookieJar(session.jar).build()
         return try {
             val text = execute(client, request, route = AccessRoute.WEB_VPN)
             WebVpnPolicy.checkPage(path.substringBefore('?'), text, account.username)
-            if (!newBinding) checkRoute(account)
+            if (!verifying) {
+                checkRoute(account)
+                check(WebVpnSessions.active(account) === session) { "登录状态已变化，请刷新后重试" }
+            }
             text
         } catch (error: IOException) {
             if (error is VpnLoginRequired || error is VpnIdentityMismatch) {

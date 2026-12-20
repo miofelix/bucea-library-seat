@@ -14,8 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = AccountStore(application)
+class MainViewModel internal constructor(application: Application, private val store: AccountStore) : AndroidViewModel(application) {
+    constructor(application: Application) : this(application, AccountStore(application))
     private val appearanceStore = AppearanceStore(application)
     private val ocrResource = lazy { DdddOcr(application) }
     private val ocr by ocrResource
@@ -94,7 +94,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 mutableState.update { it.copy(authenticated = restored != null, status = if (restored != null) "已恢复登录状态" else "已连接校园网，点击登录",
                     overview = overview.copy(displayName = restored?.displayName)) }
             }
-        } else mutableState.update { it.copy(status = "已连接校园网，添加账号即可登录") }
+        } else mutableState.update { it.copy(status = if (it.accounts.isEmpty()) "已连接校园网，添加账号即可登录"
+            else "请在「账号」选择要使用的学号") }
     }
 
     /** Recheck after returning from Wi-Fi settings without interrupting an active operation. */
@@ -132,6 +133,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun connectVpn(explicit: Boolean, promptForBinding: Boolean = false) {
         val account = store.accounts().find { it.id == store.activeAccountId }
+        if (account == null && state.value.accounts.isNotEmpty()) {
+            mutableState.update { it.copy(authenticated = false, status = "请在「账号」选择要使用的学号") }
+            return
+        }
         val signedOut = account != null && store.isSignedOut(account.id)
         val initial = vpnLoginStep(account, signedOut, explicit, store.autoLogin, triedRestore = false)
         if (initial == VpnLoginStep.BIND) {
@@ -144,9 +149,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         requireNotNull(account)
-        if (explicit) store.setSignedOut(account.id, false)
         mutableState.update { it.copy(status = "正在核对 WebVPN 登录状态…") }
-        val overview = repository.verifyVpn(account)
+        val overview = if (signedOut) null else repository.verifyVpn(account)
         if (overview != null) {
             acceptVpn(overview)
         } else if (vpnLoginStep(account, false, explicit, store.autoLogin, triedRestore = true) == VpnLoginStep.AUTHENTICATE) {
@@ -215,7 +219,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun acceptVpn(overview: LibraryOverview) {
         mutableState.update { it.copy(authenticated = true, status = "已通过 WebVPN 登录图书馆", overview = overview,
-            overviewStale = false, vpnBindingRequested = false, vpnExpired = false, campusAccess = CampusAccess.REACHABLE) }
+            overviewStale = false, vpnBindingRequested = false, vpnExpired = false, campusAccess = CampusAccess.UNKNOWN) }
     }
 
     fun credentialsChanged() {
@@ -237,7 +241,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loginAccounts(first: SavedAccount) {
         val candidates = listOf(first) + if (store.autoSwitch) store.accounts().filterNot {
-            it.id == first.id || store.isSignedOut(it.id)
+            it.id == first.id || it.password.isBlank() || store.isSignedOut(it.id)
         } else emptyList()
         for ((index, account) in candidates.withIndex()) {
             store.activeAccountId = account.id
@@ -281,25 +285,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectAccount(id: String) {
-        if (store.accounts().none { it.id == id }) return
+        if (pendingVpn.value != null || store.accounts().none { it.id == id }) return
         WebVpnSessions.release()
         operation?.cancel(); store.activeAccountId = id; syncAccounts()
-        mutableState.update { it.copy(authenticated = false, overview = it.overview?.copy(displayName = null)) }
+        mutableState.update { it.copy(authenticated = false, vpnExpired = false, overview = it.overview?.copy(displayName = null)) }
         login()
     }
 
     fun deleteAccount(id: String) {
+        val removedActive = store.activeAccountId == id
         operation?.cancel()
         repository.forget(id)
         SeatFavoritesStore(getApplication()).clear(id)
         store.delete(id); syncAccounts()
-        mutableState.update { it.copy(authenticated = false, busy = false, status = "账号已删除", overview = it.overview?.copy(displayName = null),
+        if (state.value.viaVpn && !removedActive) {
+            mutableState.update { it.copy(busy = false, status = "账号已删除") }
+            return
+        }
+        mutableState.update { it.copy(authenticated = false, busy = false, vpnExpired = false,
+            status = if (it.viaVpn && it.accounts.isNotEmpty()) "账号已删除，请手动选择其他账号" else "账号已删除",
+            overview = it.overview?.copy(displayName = null),
             campusAccess = if (it.campusAccess == CampusAccess.CHECKING) CampusAccess.UNKNOWN else it.campusAccess) }
         if (store.activeAccountId != null) refresh()
     }
 
     fun setAutoLogin(value: Boolean) { store.autoLogin = value; syncAccounts() }
-    fun setAutoSwitch(value: Boolean) { store.autoSwitch = value; syncAccounts() }
+    fun setAutoSwitch(value: Boolean) {
+        if (!state.value.viaVpn) { store.autoSwitch = value; syncAccounts() }
+    }
     fun setThemeColor(value: AppThemeColor) {
         appearanceStore.themeColor = value
         mutableState.update { it.copy(themeColor = value) }

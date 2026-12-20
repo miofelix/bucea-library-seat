@@ -120,10 +120,10 @@ internal fun FeatureLoginPrompt(state: LibraryUiState, modifier: Modifier, onLog
         CampusAccessNotice(state, onCheckCampus)
         LibraryEmptyState("登录后使用图书馆功能", "保存图书馆账号，即可选座和查看预约。", icon = Icons.Outlined.Person)
         Text(state.status, color = Muted, style = MaterialTheme.typography.bodySmall)
-        Button(onClick = if (state.accounts.isEmpty()) onAccounts else onLogin,
-            enabled = !state.busy && (state.accounts.isEmpty() || state.campusAccess == CampusAccess.REACHABLE),
+        Button(onClick = if (state.activeAccountId == null) onAccounts else onLogin,
+            enabled = !state.busy && (state.activeAccountId == null || state.campusAccess == CampusAccess.REACHABLE),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
-            Text(if (state.accounts.isEmpty()) "添加账号" else "登录图书馆")
+            Text(if (state.accounts.isEmpty()) "添加账号" else if (state.activeAccountId == null) "选择账号" else "登录图书馆")
         }
     }
 }

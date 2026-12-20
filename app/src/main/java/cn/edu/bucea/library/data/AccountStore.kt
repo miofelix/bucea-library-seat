@@ -131,7 +131,9 @@ class AccountStore(context: Context) {
         WebVpnSessions.clear(this, id)
         clearVpnReview(id)
         check(preferences.edit().remove("signed_out_$id").commit())
-        if (activeAccountId == id) activeAccountId = remaining.firstOrNull()?.id
+        if (activeAccountId == id) {
+            activeAccountId = if (route == AccessRoute.WEB_VPN) null else remaining.firstOrNull()?.id
+        }
     }
 
     var route: AccessRoute
