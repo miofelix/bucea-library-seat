@@ -7,6 +7,7 @@ import cn.edu.bucea.library.data.AccountStore
 import cn.edu.bucea.library.data.LibraryRepository
 import cn.edu.bucea.library.data.NativeMapRepository
 import cn.edu.bucea.library.data.SavedAccount
+import cn.edu.bucea.library.data.WebVpnDraft
 import cn.edu.bucea.library.data.loadRegion
 import cn.edu.bucea.library.data.loadReservation
 import cn.edu.bucea.library.data.models.NativeMapOptions
@@ -48,6 +49,7 @@ class NativeMapViewModel(application: Application) : AndroidViewModel(applicatio
     fun openReservation(target: ReservationMapTarget) = coordinator.openReservation(target)
     fun showRegionSelector() = coordinator.showRegionSelector()
     fun refresh() = coordinator.refresh()
+    internal fun reopen(draft: WebVpnDraft, onReady: (NativeMapState) -> Unit) = coordinator.reopen(draft, onReady)
     fun onFilter(key: String, value: String) = coordinator.onFilter(key, value)
     fun loadRoom(roomId: String) = coordinator.loadRoom(roomId)
     fun setListMode(value: Boolean) = coordinator.setListMode(value)
@@ -144,8 +146,20 @@ internal class NativeMapCoordinator(
             reservationDate = null, notice = null) }
     }
 
+    fun reopen(draft: WebVpnDraft, onReady: (NativeMapState) -> Unit) {
+        if (!authenticated || draft.accountId != boundId) return
+        pendingRegion = null
+        pendingReservation = null
+        requestedRoomId = null
+        optionsDay = null
+        mutableState.value = NativeMapState(filters = mapOf("onDate" to draft.date))
+        refresh(draft, onReady)
+    }
+
     /** Refresh the requested region, current room, or server date/building/floor choices. */
-    fun refresh() = run { account ->
+    fun refresh() = refresh(null, null)
+
+    private fun refresh(draft: WebVpnDraft?, onReady: ((NativeMapState) -> Unit)?) = run { account ->
         releaseSession(account.id)
         pendingReservation?.let { target ->
             mutableState.update { it.copy(focusSeatId = null, focusSeatLabel = target.seatLabel) }
@@ -191,6 +205,16 @@ internal class NativeMapCoordinator(
         val room = requestedRoomId ?: mutableState.value.layout?.roomId
         if (room != null && mutableState.value.rooms.any { it.id == room }) loadLayout(account, room)
         else loadRooms(account)
+        if (draft != null) {
+            val updated = mutableState.value
+            val matched = draft.resolveRoom(updated.rooms)
+            if (updated.filters["onDate"] == draft.date && matched != null) {
+                requestedRoomId = matched.id
+                loadLayout(account, matched.id)
+            }
+            currentCoroutineContext().ensureActive()
+            if (!mutableState.value.verificationRequired) onReady?.invoke(mutableState.value)
+        }
     }
 
     fun onFilter(key: String, value: String) {

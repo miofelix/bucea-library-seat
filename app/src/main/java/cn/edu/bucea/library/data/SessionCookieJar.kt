@@ -6,12 +6,17 @@ import okhttp3.HttpUrl
 import org.json.JSONArray
 import org.json.JSONObject
 
-class SessionCookieJar(private val store: AccountStore, private val accountId: String) : CookieJar {
+class SessionCookieJar(
+    private val store: AccountStore, private val accountId: String,
+    private var provisional: Boolean = false,
+    restore: Boolean = true,
+    private val webVpn: Boolean = false,
+) : CookieJar {
     private val cookies = mutableListOf<Cookie>()
     private var active = true
 
     init {
-        val array = JSONArray(store.cookies(accountId))
+        val array = if (restore) JSONArray(store.cookies(accountId)) else JSONArray()
         for (i in 0 until array.length()) {
             val item = array.getJSONObject(i)
             val builder = Cookie.Builder().name(item.getString("name")).value(item.getString("value"))
@@ -20,21 +25,31 @@ class SessionCookieJar(private val store: AccountStore, private val accountId: S
             else builder.domain(item.getString("domain"))
             if (item.getBoolean("secure")) builder.secure()
             if (item.getBoolean("httpOnly")) builder.httpOnly()
-            cookies += builder.build()
+            accept(builder.build())
         }
     }
 
-    @Synchronized override fun saveFromResponse(url: HttpUrl, incoming: List<Cookie>) {
-        if (!active) return
-        incoming.forEach { next ->
-            cookies.removeAll { it.name == next.name && it.domain == next.domain && it.path == next.path }
-            if (next.expiresAt > System.currentTimeMillis()) cookies += next
-        }
+    @Synchronized override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (!active || webVpn && !WebVpnPolicy.isSeatProxy(url)) return
+        cookies.forEach(::accept)
+        if (!provisional) persist()
+    }
+
+    private fun accept(cookie: Cookie) {
+        val next = if (webVpn) WebVpnPolicy.scopedCookie(cookie) ?: return else cookie
+        cookies.removeAll { it.name == next.name && it.domain == next.domain && it.path == next.path }
+        if (next.expiresAt > System.currentTimeMillis()) cookies += next
+    }
+
+    /** Publish a browser session only after the native client has checked the library identity. */
+    @Synchronized internal fun activate() {
+        check(active && provisional)
         persist()
+        provisional = false
     }
 
     @Synchronized override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        if (!active) return emptyList()
+        if (!active || webVpn && !WebVpnPolicy.isSeatProxy(url)) return emptyList()
         cookies.removeAll { it.expiresAt <= System.currentTimeMillis() }
         return cookies.filter { it.matches(url) }
     }

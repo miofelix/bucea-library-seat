@@ -106,6 +106,8 @@ data class LibraryHubState(
     val detailsError: String? = null,
     val actionMessage: String = "",
     val requiresLibraryWifi: Boolean = false,
+    val reviewMessage: String? = null,
+    val reviewReady: Boolean = false,
 )
 
 /** The hub shares the server-backed time picker without leaving its current destination. */
@@ -130,20 +132,21 @@ fun LibraryHubScreen(
     onSection: (HubSection) -> Unit,
     onLoadMore: () -> Unit,
     onSearch: () -> Unit,
-    onOpenMap: () -> Unit,
     onFavorite: (HubFavorite) -> Unit,
     onRemoveFavorite: (HubFavorite) -> Unit,
     onAction: (HubAction) -> Unit,
-    onCancelRecord: (HubRecord) -> Unit,
+    onCancelRecord: ((HubRecord) -> Unit)?,
     onOpenRecord: (HubRecord) -> Unit,
     onDismissRecord: () -> Unit,
     favoriteBooking: FavoriteBookingActions? = null,
     onLocateSeat: ((ReservationMapTarget) -> Unit)? = null,
     onLocateRecord: ((HubRecord) -> Unit)? = null,
+    routeSelector: (@Composable () -> Unit)? = null,
+    onReviewChecked: () -> Unit = {},
 ) {
     var confirmingAction by remember(state.currentStatus, state.currentDetails, state.requiresLibraryWifi) { mutableStateOf<HubAction?>(null) }
     var removingFavorite by remember(state.section) { mutableStateOf<HubFavorite?>(null) }
-    var cancellingRecord by remember(state.section, state.currentStatus, state.currentReservation) { mutableStateOf<HubRecord?>(null) }
+    var cancellingRecord by remember(state.section, state.currentStatus, state.currentReservation, onCancelRecord != null) { mutableStateOf<HubRecord?>(null) }
     var bookingFavorite by remember(state.section) { mutableStateOf<HubFavorite?>(null) }
     val maximumDialogHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.45f).coerceAtMost(360.dp)
     LaunchedEffect(state.actions, state.favorites, state.records, state.currentReservation) {
@@ -183,10 +186,23 @@ fun LibraryHubScreen(
         verticalArrangement = Arrangement.spacedBy(LibrarySpacing.sectionGap),
     ) {
         item(key = "heading") {
-            LibraryPageHeader("我的图书馆", subtitle, onRefresh = onRefresh, refreshDescription = "刷新预约与座位", refreshEnabled = !state.loading)
+            LibraryPageHeader("我的图书馆", subtitle, onRefresh = onRefresh,
+                refreshDescription = "刷新预约与座位", refreshEnabled = !state.loading, action = routeSelector)
         }
         item(key = "sections") {
             HubSectionSwitch(state.section, !state.loading, onSection)
+        }
+        if (state.section == HubSection.RESERVATIONS) state.reviewMessage?.let { summary ->
+            item(key = "review") {
+                LibraryCard(highlighted = true) {
+                    Text(summary, color = Ink, fontWeight = FontWeight.Medium, lineHeight = 22.sp)
+                    if (state.reviewReady && !state.loading && state.error == null) {
+                        Text("请对照日期、区域、座位和时段。确认前，应用不会再次提交预约。",
+                            color = Muted, fontSize = 12.sp, lineHeight = 20.sp)
+                        TextButton(onClick = onReviewChecked) { Text("我已核对记录") }
+                    }
+                }
+            }
         }
         if (state.loading) item(key = "loading") {
             LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent, trackColor = SoftAccent)
@@ -206,7 +222,7 @@ fun LibraryHubScreen(
         if (state.section == HubSection.RESERVATIONS) {
             item(key = "current") {
                 HubCurrentReservation(state, onRefresh, onConfirmAction = { confirmingAction = it }, onLocateSeat = onLocateSeat,
-                    onCancelReservation = { cancellingRecord = it })
+                    onCancelReservation = if (onCancelRecord != null) ({ cancellingRecord = it }) else null)
             }
         }
         state.notice?.takeIf { it.isNotBlank() }?.let { notice ->
@@ -230,7 +246,7 @@ fun LibraryHubScreen(
                 }
                 items(group.records, key = { "record_${it.id}" }) { record ->
                     HubReservationTimelineEntry(record, !state.loading, { onOpenRecord(record) },
-                        if (record.canCancel) ({ cancellingRecord = record }) else null,
+                        if (onCancelRecord != null && record.canCancel) ({ cancellingRecord = record }) else null,
                         when {
                             onLocateRecord != null -> ({ onLocateRecord(record) })
                             onLocateSeat != null -> reservationMapTarget(record.details, record.schedule)?.let { target ->
@@ -242,10 +258,7 @@ fun LibraryHubScreen(
             }
         } else {
             items(state.records, key = { "record_${it.id}" }) { record ->
-                HubRecordCard(
-                    record, !state.loading, { onOpenRecord(record) },
-                    if (state.section == HubSection.RESERVATIONS && record.canCancel) ({ cancellingRecord = record }) else null,
-                )
+                HubRecordCard(record, !state.loading, { onOpenRecord(record) })
             }
         }
         if (empty && !state.loading && state.error == null) item(key = "empty") {
@@ -302,14 +315,14 @@ fun LibraryHubScreen(
             },
             confirmButton = { TextButton(onClick = onDismissRecord, modifier = Modifier.heightIn(min = 48.dp)) { Text("关闭") } },
             dismissButton = {
-                if (record.canCancel && state.section == HubSection.RESERVATIONS) TextButton(
+                if (onCancelRecord != null && record.canCancel && state.section == HubSection.RESERVATIONS) TextButton(
                     enabled = !state.loading && !state.detailsLoading,
                     onClick = { onDismissRecord(); cancellingRecord = record }, modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("取消预约", color = MaterialTheme.colorScheme.error) }
             },
         )
     }
-    cancellingRecord?.let { record ->
+    if (onCancelRecord != null) cancellingRecord?.let { record ->
         BusinessAlertDialog(
             onDismissRequest = { if (!state.loading) cancellingRecord = null }, title = { Text("取消这次预约？") },
             text = {
@@ -442,12 +455,15 @@ internal fun currentStatusLabel(value: String): String = when (value) {
 
 @Composable
 private fun HubSectionSwitch(selected: HubSection, enabled: Boolean, onSection: (HubSection) -> Unit) {
-    LibrarySegmentedTabs(
-        labels = listOf("我的预约", "收藏座位", "常用座位", "违约记录"),
-        selectedIndex = selected.ordinal,
-        onSelect = { onSection(HubSection.entries[it]) },
-        enabled = enabled,
-    )
+    val labels = listOf("我的预约", "收藏座位", "常用座位", "违约记录")
+    androidx.compose.foundation.layout.BoxWithConstraints {
+        val itemWidth = with(LocalDensity.current) { 12.sp.toDp() } * labels.maxOf { it.length } + 10.dp
+        LibrarySegmentedTabs(
+            labels = labels, selectedIndex = selected.ordinal,
+            columns = if (maxWidth < itemWidth * labels.size) 2 else labels.size,
+            onSelect = { onSection(HubSection.entries[it]) }, enabled = enabled,
+        )
+    }
 }
 
 @Composable
@@ -570,7 +586,7 @@ private fun LibraryWifiGuidance(loading: Boolean, stackActions: Boolean, onRefre
                 Text("签到需连接图书馆 Wi-Fi", color = amber, fontWeight = FontWeight.Bold, fontSize = 15.sp, lineHeight = 22.sp,
                     modifier = Modifier.weight(1f))
             }
-            Text("到馆后连接图书馆内部 Wi-Fi，再刷新预约状态。", color = amber, fontSize = 12.sp, lineHeight = 20.sp)
+            Text("到馆后连接图书馆内部 Wi-Fi，选择校园网直连并刷新预约状态。", color = amber, fontSize = 12.sp, lineHeight = 20.sp)
             if (stackActions) {
                 Column(Modifier.fillMaxWidth()) {
                     TextButton(onClick = settingsAction, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),

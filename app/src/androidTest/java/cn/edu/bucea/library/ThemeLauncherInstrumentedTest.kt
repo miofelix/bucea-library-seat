@@ -19,6 +19,8 @@ class ThemeLauncherInstrumentedTest {
     @Test fun themeChangesPersistAndKeepExactlyOneLauncherWithTheNativeActivityEnabled() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val packageManager = context.packageManager
+        val testOnly = context.packageName == "cn.edu.bucea.library.sandbox.instrumented"
+        val category = if (testOnly) "cn.edu.bucea.library.TEST_ONLY" else Intent.CATEGORY_LAUNCHER
         val preferences = context.getSharedPreferences("library_appearance", 0)
         val hadPreference = preferences.contains("theme_color")
         val originalPreference = preferences.getString("theme_color", null)
@@ -32,12 +34,13 @@ class ThemeLauncherInstrumentedTest {
                 appearance.themeColor = color
                 assertEquals(color, AppearanceStore(context).themeColor)
                 val entries = packageManager.queryIntentActivities(
-                    Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(context.packageName), 0)
+                    Intent(Intent.ACTION_MAIN).addCategory(category).setPackage(context.packageName), 0)
                 assertEquals("Exactly one launcher for ${color.label}", 1, entries.size)
                 assertEquals(components.getValue(color).className, entries.single().activityInfo.name)
                 icons += entries.single().activityInfo.iconResource
                 assertEquals(MainActivity::class.java.name, entries.single().activityInfo.targetActivity)
-                assertEquals(components.getValue(color), packageManager.getLaunchIntentForPackage(context.packageName)?.component)
+                assertEquals(if (testOnly) null else components.getValue(color),
+                    packageManager.getLaunchIntentForPackage(context.packageName)?.component)
                 val mainActivity = packageManager.getActivityInfo(ComponentName(context, MainActivity::class.java), 0)
                 assertTrue("The original activity remains launchable", mainActivity.enabled && mainActivity.exported)
             }

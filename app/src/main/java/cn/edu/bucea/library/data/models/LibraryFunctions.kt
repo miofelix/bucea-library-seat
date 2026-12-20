@@ -1,5 +1,7 @@
 package cn.edu.bucea.library.data.models
 
+import cn.edu.bucea.library.data.AccessRoute
+
 data class LibraryOption(val value: String, val label: String)
 
 data class SeatSearchOptions(
@@ -68,6 +70,7 @@ data class PreparedReservation(
     val accountId: String = "",
     val verificationAuthId: String? = null,
     val actionPath: String = "/selfRes",
+    val route: AccessRoute = AccessRoute.CAMPUS,
 )
 
 data class ReservationReceipt(
@@ -85,6 +88,7 @@ data class ReservationResult(
     val receipt: ReservationReceipt? = null,
     /** The school refused this action because it requires the library's network. */
     val requiresLibraryWifi: Boolean = false,
+    val outcomeUncertain: Boolean = false,
 )
 
 /** Validated server schedule; absent or ambiguous fields remain unknown. */

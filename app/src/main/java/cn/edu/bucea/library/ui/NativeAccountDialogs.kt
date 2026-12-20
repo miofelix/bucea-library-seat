@@ -161,7 +161,7 @@ fun SignOutDialog(accountLabel: String, busy: Boolean, onConfirm: () -> Unit, on
                 Surface(color = Paper, shape = RoundedCornerShape(14.dp)) {
                     Text(accountLabel, Modifier.fillMaxWidth().padding(12.dp), color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 }
-                Text("退出后清除该账号的登录会话，并停止自动恢复登录。账号仍保存在本机，可重新登录。", color = Muted, fontSize = 14.sp, lineHeight = 23.sp)
+                Text("退出后清除该账号在本机的直连和 WebVPN 会话，并暂停自动登录。已保存的账号和密码仍可用于下次登录。", color = Muted, fontSize = 14.sp, lineHeight = 23.sp)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent, trackColor = SoftAccent)
             }
         },

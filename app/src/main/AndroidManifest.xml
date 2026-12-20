@@ -18,7 +18,7 @@
             android:exported="true"
             android:windowSoftInputMode="adjustResize" />
         <activity-alias
-            android:name=".launcher.BuceaPurple"
+            android:name="${applicationId}.launcher.BuceaPurple"
             android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher"
@@ -26,11 +26,11 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
-            android:name=".launcher.Blue"
+            android:name="${applicationId}.launcher.Blue"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_blue"
@@ -38,11 +38,11 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
-            android:name=".launcher.Teal"
+            android:name="${applicationId}.launcher.Teal"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_teal"
@@ -50,11 +50,11 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
-            android:name=".launcher.Orange"
+            android:name="${applicationId}.launcher.Orange"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_orange"
@@ -62,11 +62,11 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
-            android:name=".launcher.Rose"
+            android:name="${applicationId}.launcher.Rose"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_rose"
@@ -74,11 +74,11 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
-            android:name=".launcher.NailongYellow"
+            android:name="${applicationId}.launcher.NailongYellow"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_nailong_yellow"
@@ -86,7 +86,7 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <provider

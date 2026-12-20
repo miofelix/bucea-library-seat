@@ -42,13 +42,14 @@ internal data class SeatSearchRequests(
 class LibraryFeatureViewModel internal constructor(
     application: Application,
     private val searchRequestsOverride: SeatSearchRequests?,
+    private val accounts: AccountStore = AccountStore(application),
+    functionsOverride: LibraryFunctionsRepository? = null,
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(application, null)
-    private val accounts = AccountStore(application)
     private val favorites = SeatFavoritesStore(application)
     private val ocrResource = lazy { DdddOcr(application) }
     private val repository by lazy { LibraryRepository(accounts, ocrResource.value) }
-    private val functions by lazy { LibraryFunctionsRepository(repository) }
+    private val functions by lazy { functionsOverride ?: LibraryFunctionsRepository(repository) }
     private val searchRequests by lazy { searchRequestsOverride ?: SeatSearchRequests(
         options = { functions.options(account()) },
         rooms = { building -> functions.rooms(account(), building) },
@@ -59,11 +60,15 @@ class LibraryFeatureViewModel internal constructor(
     val search = searchState.asStateFlow()
     private val hubState = MutableStateFlow(LibraryHubState())
     val hub = hubState.asStateFlow()
+    private val openReview = MutableStateFlow(false)
+    val reviewRequested = openReview.asStateFlow()
     private val favoriteIdsState = MutableStateFlow<Set<String>>(emptySet())
     val favoriteSeatIds = favoriteIdsState.asStateFlow()
     private val feedbackEvents = Channel<String>(Channel.BUFFERED)
     val feedback: Flow<String> = feedbackEvents.receiveAsFlow()
     private var boundAccountId: String? = null
+    private var boundRoute = AccessRoute.CAMPUS
+    private val viaVpn get() = boundRoute == AccessRoute.WEB_VPN
     private var authenticated = false
     private var searchJob: Job? = null
     private var optionsJob: Job? = null
@@ -82,6 +87,8 @@ class LibraryFeatureViewModel internal constructor(
     private var requestedRoom: Pair<String, String?>? = null
     private var optionsReadFailed = false
     private var selectedDate: String? = null
+    internal var vpnDraft: WebVpnDraft? = null
+        private set
     private val extensionState = MutableStateFlow<List<LibraryOption>>(emptyList())
     val extensionTimes = extensionState.asStateFlow()
     private val mutationState = MutableStateFlow(false)
@@ -93,8 +100,11 @@ class LibraryFeatureViewModel internal constructor(
     private var verificationProof: VerificationProof? = null
     private val historyItems = mutableMapOf<String, LibraryHistoryItem>()
 
-    fun bindAccount(id: String?, loggedIn: Boolean) {
-        if (boundAccountId == id && authenticated == loggedIn) {
+    fun bindAccount(id: String?, loggedIn: Boolean, initialSection: HubSection = HubSection.RESERVATIONS) {
+        val route = accounts.route
+        if (route != AccessRoute.WEB_VPN || id != vpnDraft?.accountId ||
+            (id != null && accounts.isSignedOut(id))) vpnDraft = null
+        if (boundAccountId == id && authenticated == loggedIn && boundRoute == route) {
             val label = accounts.accounts().find { it.id == id }?.let {
                 if (it.label.isBlank()) it.username else "${it.label} · ${it.username}"
             }.orEmpty()
@@ -105,6 +115,7 @@ class LibraryFeatureViewModel internal constructor(
         while (feedbackEvents.tryReceive().isSuccess) { /* A new account must not consume the old account's queued notices. */ }
         boundAccountId?.let { repository.releaseSession(it) }
         boundAccountId = id
+        boundRoute = route
         authenticated = loggedIn
         favoriteIdsState.value = if (loggedIn && id != null) favorites.seats(id).mapTo(mutableSetOf()) { it.id } else emptySet()
         pages.clear(); pageOffsets.clear(); backendSeats.clear(); requestedQuery = null; failedPageRequest = null
@@ -114,12 +125,16 @@ class LibraryFeatureViewModel internal constructor(
         optionsDate = null; pendingFavorite = null; actionRefreshRequired = false
         verificationProof = null; historyItems.clear()
         searchState.value = SeatSearchState(accountLabel = accounts.accounts().find { it.id == id }?.let { "${it.label} · ${it.username}" }.orEmpty())
-        hubState.value = LibraryHubState()
-        if (loggedIn && id != null) refreshHub()
+        val review = if (loggedIn && id != null && viaVpn) accounts.vpnReview(id) else null
+        val section = if (loggedIn && review == null) initialSection else HubSection.RESERVATIONS
+        hubState.value = LibraryHubState(section = section, reviewMessage = review?.message())
+        openReview.value = review != null
+        if (review != null) vpnDraft = null
+        if (loggedIn && id != null && !viaVpn) refreshHub()
     }
 
     private fun account(): SavedAccount {
-        check(authenticated && accounts.activeAccountId == boundAccountId) { "请先登录当前图书馆账号" }
+        check(authenticated && accounts.activeAccountId == boundAccountId && accounts.route == boundRoute) { "请先登录当前图书馆账号" }
         return accounts.accounts().find { it.id == boundAccountId }
             ?: throw IllegalStateException("账号已移除，请重新选择账号")
     }
@@ -244,7 +259,7 @@ class LibraryFeatureViewModel internal constructor(
         val current = searchState.value
         if (current.loading || current.reservationBusy || current.roomsLoading || current.roomsError != null) return
         val room = current.filters["room"]
-        if (!room.isNullOrBlank() && current.options["room"].orEmpty().none { it.value == room }) return
+        if (!room.isNullOrBlank() && room != "null" && current.options["room"].orEmpty().none { it.value == room }) return
         if (searchState.value.options.isEmpty()) { loadSearch(); return }
         if (optionsDate != LocalDate.now(ZoneId.of("Asia/Shanghai"))) { loadSearch(force = true); return }
         pages.clear(); pageOffsets.clear(); requestedQuery = query()
@@ -321,6 +336,7 @@ class LibraryFeatureViewModel internal constructor(
 
     fun toggleFavorite(seat: NativeSeat) {
         val id = boundAccountId ?: return
+        if (!authenticated || accounts.activeAccountId != id || accounts.route != boundRoute) return
         val model = backendSeats[seat.id] ?: LibrarySeat(seat.id, seat.name, seat.location, seat.status, seat.available)
         val wasFavorite = favorites.seats(id).any { it.id == seat.id }
         favorites.toggle(id, model)
@@ -331,7 +347,9 @@ class LibraryFeatureViewModel internal constructor(
         if (hubState.value.section == HubSection.FAVORITES) refreshHub()
     }
 
-    fun selectSeat(seat: NativeSeat) {
+    fun selectSeat(seat: NativeSeat) = selectSeat(seat, null)
+
+    private fun selectSeat(seat: NativeSeat, draft: WebVpnDraft?) {
         if (searchState.value.reservationBusy) return
         if (!seat.available) {
             searchState.update { it.copy(error = "该座位当前不可预约，请刷新后选择其他座位") }
@@ -353,11 +371,24 @@ class LibraryFeatureViewModel internal constructor(
             reservationOutcomeUncertain = false) }
         timesJob = viewModelScope.launch {
             try {
-                val result = functions.startTimes(account(), seat.id, onDate)
+                val current = account()
+                val result = functions.startTimes(current, seat.id, onDate)
+                val start = draft?.validStart(result)
+                val ends = start?.let { functions.endTimes(current, seat.id, onDate, it) }
+                val end = ends?.let { draft.validEnd(start, it) }
                 currentCoroutineContext().ensureActive()
+                val message = when {
+                    result.verificationRequired -> result.message
+                    ends?.verificationRequired == true -> ends.message
+                    draft == null -> result.message
+                    draft.start != start || draft.end != end -> "原时段已变化，请重新选择并确认"
+                    else -> "已重新登录并核对座位与时段，请再次确认预约"
+                }
                 searchState.update { it.copy(startOptions = result.options.map { option -> SeatOption(option.value, option.label) },
-                    status = result.message.ifBlank { null }, verificationRequired = result.verificationRequired,
-                    verificationUserId = result.verificationUserId) }
+                    selectedStart = start, selectedEnd = end,
+                    endOptions = ends?.options.orEmpty().map { option -> SeatOption(option.value, option.label) },
+                    status = message.ifBlank { null }, verificationRequired = result.verificationRequired || ends?.verificationRequired == true,
+                    verificationUserId = ends?.verificationUserId ?: result.verificationUserId) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { currentCoroutineContext().ensureActive(); searchState.update { it.copy(error = repository.userMessage(e)) } }
             finally { if (coroutineContext[Job]?.isActive == true) searchState.update { it.copy(reservationBusy = false) } }
@@ -406,6 +437,10 @@ class LibraryFeatureViewModel internal constructor(
             searchState.update { it.copy(reservationBusy = true, error = null, status = "正在确认可用时段…") }
             try {
                 val current = account()
+                if (viaVpn) accounts.vpnReview(current.id)?.let {
+                    showReview(it)
+                    return@launch
+                }
                 val onDate = requireNotNull(selectedDate)
                 val selection = ReservationSelection(onDate, backendSeats.getValue(seat.id), LibraryOption(start.value, start.label), LibraryOption(end.value, end.label))
                 val freshStarts = functions.startTimes(current, seat.id, onDate)
@@ -416,6 +451,17 @@ class LibraryFeatureViewModel internal constructor(
                 require(freshStarts.options.any { it.value == start.value } && freshEnds.options.any { it.value == end.value }) {
                     "该时段已不可预约，请重新选择座位或时间"
                 }
+                val review = if (viaVpn) WebVpnReview.from(selection) else null
+                if (review != null) {
+                    searchState.update { it.copy(status = "正在核对已有预约…") }
+                    val history = functions.history(current)
+                    if (review.alreadyListed(history.items)) {
+                        feedbackEvents.trySend("我的预约已有匹配记录，本次未重复提交")
+                        searchState.update { it.copy(selectedSeat = null, status = null) }
+                        requestReview()
+                        return@launch
+                    }
+                }
                 val prepared = functions.prepareReservation(current, selection).let { form ->
                     val proof = verificationProof?.takeIf { it.accountId == current.id && System.currentTimeMillis() - it.validatedAt in 0..120_000 }
                     if (proof != null) form.copy(verificationAuthId = proof.authId) else form
@@ -423,22 +469,77 @@ class LibraryFeatureViewModel internal constructor(
                 if (prepared.verificationRequired && prepared.verificationAuthId == null) {
                     searchState.update { it.copy(verificationRequired = true, status = "正在自动处理学校图片验证") }; return@launch
                 }
-                submitted = true
-                feedbackEvents.trySend("正在提交预约…")
-                val result = functions.reserve(current, prepared)
+                val result = functions.reserve(current, prepared) {
+                    if (review != null) {
+                        WebVpnSessions.active(current)
+                        accounts.saveVpnReview(current.id, review)
+                    }
+                    submitted = true
+                    feedbackEvents.trySend("正在提交预约…")
+                }
                 verificationProof = null
+                if (review != null) {
+                    if (result.success || result.outcomeUncertain) {
+                        val pending = review.copy(accepted = result.success)
+                        if (pending.accepted) accounts.saveVpnReview(current.id, pending)
+                        showReview(pending)
+                        return@launch
+                    }
+                    accounts.clearVpnReview(current.id)
+                }
                 searchState.update { it.copy(selectedSeat = if (result.success) null else it.selectedSeat, status = result.message,
-                    reservationOutcomeUncertain = !result.success && result.message.contains("确认结果")) }
+                    reservationOutcomeUncertain = if (viaVpn) result.outcomeUncertain
+                        else !result.success && result.message.contains("确认结果")) }
                 feedbackEvents.trySend(if (result.success) "预约成功" else result.message)
                 refreshHub()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                val message = repository.userMessage(e) + if (submitted) "；请在我的预约中确认结果，再决定是否重试" else ""
-                searchState.update { it.copy(error = message, reservationOutcomeUncertain = submitted) }
+                if (submitted && viaVpn) {
+                    verificationProof = null
+                    val pending = boundAccountId?.let { runCatching { accounts.vpnReview(it) }.getOrNull() }
+                    if (pending != null) {
+                        showReview(pending)
+                        return@launch
+                    }
+                }
+                val message = when {
+                    submitted -> repository.userMessage(e) + "。请在我的预约中确认结果，再决定是否重试"
+                    viaVpn -> "未提交预约。" + repository.userMessage(e)
+                    else -> repository.userMessage(e)
+                }
+                searchState.update { it.copy(status = null, error = message, reservationOutcomeUncertain = submitted) }
                 feedbackEvents.trySend(message)
             }
             finally { if (coroutineContext[Job]?.isActive == true) searchState.update { it.copy(reservationBusy = false) } }
         }
+    }
+
+    private fun showReview(review: WebVpnReview) {
+        vpnDraft = null
+        searchState.update { it.copy(selectedSeat = null, error = null, status = null, reservationOutcomeUncertain = true) }
+        requestReview(review.message())
+    }
+
+    private fun requestReview(message: String? = null) {
+        // Confirmation may have started inside the favorites section of the same tab.
+        hubJob?.cancel()
+        dismissRecord()
+        historyItems.clear()
+        historyOffset = null
+        hubState.value = LibraryHubState(reviewMessage = message)
+        openReview.value = true
+    }
+
+    fun reviewOpened() { openReview.value = false }
+
+    fun acknowledgeReview() {
+        val id = boundAccountId ?: return
+        val state = hubState.value
+        if (!viaVpn || !authenticated || state.section != HubSection.RESERVATIONS ||
+            state.loading || state.error != null || !state.reviewReady) return
+        runCatching { accounts.clearVpnReview(id) }.onSuccess {
+            hubState.update { it.copy(reviewReady = false, reviewMessage = null) }
+        }.onFailure { feedbackEvents.trySend("无法保存核对状态，请重试") }
     }
 
     fun refreshHub() {
@@ -446,7 +547,12 @@ class LibraryFeatureViewModel internal constructor(
         refreshHub(null)
     }
 
-    private fun refreshHub(retainedError: String?, retainedWifiGuidance: String? = null) {
+    fun refreshHome(force: Boolean = false) {
+        if (!authenticated || actionJob?.isActive == true || hubState.value.loading) return
+        if (force || hubState.value.currentStatus.isBlank()) refreshHub(null, forHome = true)
+    }
+
+    private fun refreshHub(retainedError: String?, retainedWifiGuidance: String? = null, forHome: Boolean = false) {
         hubJob?.cancel()
         detailsJob?.cancel()
         locationJob?.cancel()
@@ -467,13 +573,19 @@ class LibraryFeatureViewModel internal constructor(
                         historyItems.clear()
                         // Fresh records restore cancellation independently of Wi-Fi-only seat actions.
                         actionRefreshRequired = false
-                        val resolvedItems = resolveHistoryItems(current, result.items)
+                        // Avoid fetching other pages when only a pending submission needs reconciliation.
+                        val resolvedItems = if (viaVpn) result.items else resolveHistoryItems(current, result.items)
                         currentHistory = resolvedItems
                         val records = resolvedItems.map(::hubRecord)
+                        val review = if (viaVpn) accounts.vpnReview(current.id) else null
+                        val confirmed = review?.confirmedBy(resolvedItems) == true
+                        if (confirmed) accounts.clearVpnReview(current.id)
                         hubState.update { it.copy(records = records, hasMore = result.nextOffset != null,
+                            reviewMessage = review?.message(confirmed), reviewReady = review != null && !confirmed,
                             selectedRecord = it.selectedRecord?.let { selected -> records.firstOrNull { record -> record.id == selected.id } },
                             currentStatus = result.userStatus, notice = operationNotice(result.message)) }
                         historyOffset = result.nextOffset
+                        if (review != null) return@launch
                     }
                     HubSection.FAVORITES -> {
                         val saved = favorites.seats(current.id)
@@ -499,6 +611,7 @@ class LibraryFeatureViewModel internal constructor(
                         historyOffset = result.nextOffset
                     }
                 }
+                if (viaVpn && section != HubSection.RESERVATIONS && !forHome) return@launch
                 val user = functions.userState(current)
                 val currentReservation = CurrentReservationDetails.readReservation(user, currentHistory,
                     readHistory = { functions.history(current).items },
@@ -507,7 +620,7 @@ class LibraryFeatureViewModel internal constructor(
                 val currentDetails = currentReservation?.let(CurrentReservationDetails::canonicalDetails).orEmpty()
                 val currentRecord = currentReservation?.let { item ->
                     hubRecord(item).copy(details = currentDetails,
-                        canCancel = item.cancelPath != null && CurrentReservationDetails.isAwaitingCheckIn(item))
+                        canCancel = !viaVpn && item.cancelPath != null && CurrentReservationDetails.isAwaitingCheckIn(item))
                 }
                 actionRefreshRequired = false
                 hubState.update { it.copy(currentStatus = user.status, currentDetails = currentDetails,
@@ -516,7 +629,8 @@ class LibraryFeatureViewModel internal constructor(
                     requiresLibraryWifi = user.requiresLibraryWifi || retainedWifiGuidance != null, error = retainedError) }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { hubState.update { it.copy(error = listOfNotNull(retainedError, repository.userMessage(e)).joinToString("\n"),
-                currentReservation = null, actions = emptyList(), actionMessage = "当前预约状态同步失败，请连接校园网或图书馆 Wi-Fi 后刷新。") } }
+                currentReservation = null, actions = emptyList(), actionMessage = if (viaVpn) "请重新核对预约记录。"
+                    else "当前预约状态同步失败，请连接校园网或图书馆 Wi-Fi 后刷新。") } }
             finally { if (coroutineContext[Job]?.isActive == true) hubState.update { it.copy(loading = false) } }
         }
     }
@@ -540,8 +654,8 @@ class LibraryFeatureViewModel internal constructor(
         }
 
     private fun hubRecord(item: LibraryHistoryItem): HubRecord {
-        historyItems[item.id] = item
-        return HubRecord(item.id, item.title.ifBlank { "座位记录" }, item.status, item.details, canCancel = item.cancelPath != null,
+        historyItems[item.id] = if (viaVpn) item.copy(cancelPath = null) else item
+        return HubRecord(item.id, item.title.ifBlank { "座位记录" }, item.status, item.details, canCancel = !viaVpn && item.cancelPath != null,
             schedule = item.schedule)
     }
 
@@ -608,9 +722,38 @@ class LibraryFeatureViewModel internal constructor(
 
     fun selectMappedSeat(seat: LibrarySeat, onDate: String) {
         if (searchState.value.reservationBusy || !seat.available) return
+        vpnDraft = null
         backendSeats[seat.id] = seat
         searchState.update { it.copy(filters = it.filters + ("onDate" to onDate)) }
         selectSeat(nativeSeat(seat))
+    }
+
+    /** Called once the pending read or reservation has ended. A dispatched POST is never a draft. */
+    internal fun rememberVpnSelection(map: NativeMapState) {
+        val state = searchState.value
+        if (!authenticated || !viaVpn || state.reservationBusy || state.reservationOutcomeUncertain) return
+        val id = boundAccountId ?: return
+        val seat = state.selectedSeat ?: return
+        val date = selectedDate ?: return
+        val layout = map.layout?.takeIf { layout ->
+            map.filters["onDate"] == date && layout.cells.any { it.seat?.id == seat.id && !it.localOnly }
+        }
+        // Search results and saved seats carry a room name but may not have loaded a map yet.
+        vpnDraft = WebVpnDraft(id, date, layout?.roomId, layout?.roomName ?: seat.location,
+            seat.id, seat.name, state.selectedStart, state.selectedEnd)
+    }
+
+    internal fun resumeVpnSelection(draft: WebVpnDraft, map: NativeMapState) {
+        if (vpnDraft !== draft || !authenticated || !viaVpn || boundAccountId != draft.accountId) return
+        vpnDraft = null
+        val seat = draft.recheck(account(), map)
+        if (seat == null) {
+            feedbackEvents.trySend("原日期或座位已不可用，请重新选择")
+            return
+        }
+        backendSeats[seat.id] = seat
+        searchState.update { it.copy(filters = it.filters + ("onDate" to draft.date)) }
+        selectSeat(nativeSeat(seat), draft)
     }
 
     fun verificationCompleted(proof: VerificationProof, resumeSearch: Boolean = true) {
@@ -629,6 +772,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun cancelRecord(record: HubRecord) {
+        if (viaVpn) return
         if (hubState.value.loading || actionJob?.isActive == true || actionRefreshRequired || !record.canCancel) return
         val item = historyItems[record.id] ?: return
         if (hubState.value.section != HubSection.RESERVATIONS || item.cancelPath == null) return
@@ -660,7 +804,8 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun selectHubSection(section: HubSection) {
-        if (hubState.value.loading || actionJob?.isActive == true) return
+        if (actionJob?.isActive == true || (hubState.value.loading && hubState.value.section == section)) return
+        hubJob?.cancel()
         dismissRecord()
         historyItems.clear(); historyOffset = null
         hubState.update { it.copy(section = section, records = emptyList(), favorites = emptyList(), hasMore = false, notice = null) }
@@ -677,7 +822,7 @@ class LibraryFeatureViewModel internal constructor(
                 val current = account()
                 val result = if (section == HubSection.VIOLATIONS) functions.violations(current, offset) else functions.history(current, offset)
                 historyOffset = result.nextOffset
-                val items = if (section == HubSection.RESERVATIONS) resolveHistoryItems(current, result.items) else result.items
+                val items = if (!viaVpn && section == HubSection.RESERVATIONS) resolveHistoryItems(current, result.items) else result.items
                 val records = items.map(::hubRecord).map { record -> if (actionRefreshRequired) record.copy(canCancel = false) else record }
                 hubState.update { it.copy(records = (it.records + records).distinctBy { record -> record.id },
                     hasMore = result.nextOffset != null, notice = operationNotice(result.message)) }
@@ -690,6 +835,7 @@ class LibraryFeatureViewModel internal constructor(
     fun removeFavorite(item: HubFavorite) {
         if (!item.local || hubState.value.section != HubSection.FAVORITES) return
         val id = boundAccountId ?: return
+        if (!authenticated || accounts.activeAccountId != id || accounts.route != boundRoute) return
         val existed = favorites.seats(id).any { it.id == item.id }
         favorites.remove(id, item.id)
         favoriteIdsState.value = favorites.seats(id).mapTo(mutableSetOf()) { it.id }
@@ -738,6 +884,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun performAction(action: HubAction) {
+        if (viaVpn) return
         if (hubState.value.loading || actionJob?.isActive == true || actionRefreshRequired) return
         if (hubState.value.actions.none { it.id == action.id }) return
         actionJob = viewModelScope.launch {
@@ -783,6 +930,7 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun extendReservation(value: String) {
+        if (viaVpn) return
         if (actionJob?.isActive == true || actionRefreshRequired || extensionState.value.none { it.value == value }) return
         extensionState.value = emptyList()
         actionJob = viewModelScope.launch {

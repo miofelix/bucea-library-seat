@@ -63,6 +63,7 @@ import cn.edu.bucea.library.NativeAccountViewModel
 import cn.edu.bucea.library.NativeMapViewModel
 import cn.edu.bucea.library.NativeVerificationViewModel
 import cn.edu.bucea.library.RegionOverviewViewModel
+import cn.edu.bucea.library.data.AccessRoute
 import cn.edu.bucea.library.data.models.ReservationMapTarget
 import cn.edu.bucea.library.update.UpdateViewModel
 import kotlinx.coroutines.delay
@@ -73,8 +74,10 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
     nativeAccount: NativeAccountViewModel, verification: NativeVerificationViewModel,
     updates: UpdateViewModel, onInstallUpdate: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val vpnSignIn by viewModel.vpnSignIn.collectAsStateWithLifecycle()
     val seatState by features.search.collectAsStateWithLifecycle()
     val hubState by features.hub.collectAsStateWithLifecycle()
+    val reviewRequested by features.reviewRequested.collectAsStateWithLifecycle()
     val favoriteSeatIds by features.favoriteSeatIds.collectAsStateWithLifecycle()
     val regionState by regions.state.collectAsStateWithLifecycle()
     val extensionOptions by features.extensionTimes.collectAsStateWithLifecycle()
@@ -89,12 +92,40 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var layoutSelected by rememberSaveable { mutableStateOf(false) }
+    var vpnOpened by rememberSaveable(state.activeAccountId, state.route) { mutableStateOf(false) }
+    var keepDestinationFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var previousSection by rememberSaveable { mutableStateOf(HubSection.RESERVATIONS) }
     var reservationMapReturnTab by rememberSaveable(state.activeAccountId, state.authenticated) { mutableStateOf<Int?>(null) }
     var signOutOpen by remember { mutableStateOf(false) }
     var accountMessage by remember { mutableStateOf<String?>(null) }
     var verificationOrigin by remember { mutableStateOf("search") }
     var refreshRegionsAfterSync by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    fun canChangeConnection() = !features.mutationBusy.value && !features.search.value.reservationBusy &&
+        !nativeAccount.state.value.busy && viewModel.vpnSignIn.value == null
+    fun changeConnection(change: () -> Unit) {
+        val current = viewModel.state.value
+        if (!canChangeConnection()) return
+        change()
+        if (viewModel.state.value.route != current.route) {
+            keepDestinationFor = current.activeAccountId.takeIf { current.authenticated }
+            previousSection = features.hub.value.section
+            verification.dismiss()
+            features.bindAccount(null, false)
+            regions.bindAccount(null, false)
+            maps.bindAccount(null, false)
+            nativeAccount.bindAccount(null, false)
+            reservationMapReturnTab = null
+            accountMessage = null
+            refreshRegionsAfterSync = false
+        }
+    }
+    val onRoute: (AccessRoute) -> Unit = { route -> changeConnection { viewModel.setRoute(route) } }
+    val openReservations: () -> Unit = {
+        features.dismissReservation()
+        if (features.hub.value.section != HubSection.RESERVATIONS) features.selectHubSection(HubSection.RESERVATIONS)
+        tab = 2
+    }
     val locateReservation: (ReservationMapTarget) -> Unit = { target ->
         if (state.authenticated && !state.busy && !mutating && !seatState.reservationBusy && !accountState.busy) {
             features.dismissRecord()
@@ -107,6 +138,20 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
     }
     val lifecycleOwner = LocalLifecycleOwner.current
     val mapVisible = tab == 1 && layoutSelected && state.authenticated
+    fun refreshMap() {
+        val draft = features.vpnDraft
+        if (state.viaVpn && draft != null && draft.accountId == state.activeAccountId)
+            maps.reopen(draft) { features.resumeVpnSelection(draft, it) }
+        else maps.refresh()
+    }
+    LaunchedEffect(state.vpnExpired, state.loginPrompt, state.busy, seatState.reservationBusy, mutating, accountState.busy) {
+        if (state.vpnExpired && state.loginPrompt == null && !state.busy && !seatState.reservationBusy && !mutating && !accountState.busy) {
+            features.rememberVpnSelection(maps.mapState.value)
+            keepDestinationFor = state.activeAccountId
+            previousSection = features.hub.value.section
+            viewModel.renewVpn()
+        }
+    }
     LaunchedEffect(features, lifecycleOwner, context) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             features.feedback.collect { message ->
@@ -114,7 +159,8 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
             }
         }
     }
-    val businessBusy = state.busy || mutating || seatState.loading || seatState.roomsLoading || hubState.loading || mapState.loading || regionState.loading ||
+    val businessBusy = state.busy || state.loginPrompt != null || vpnSignIn != null || mutating ||
+        seatState.loading || seatState.roomsLoading || hubState.loading || mapState.loading || regionState.loading ||
         seatState.reservationBusy || accountState.busy || interactions.focusedInputs.intValue > 0 ||
         seatState.selectedSeat != null || hubState.selectedRecord != null || mapVisible || signOutOpen ||
         verificationState.context != null || extensionOptions.isNotEmpty() || interactions.dialogs.intValue > 0
@@ -127,23 +173,45 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
     }
     val destinations = listOf("首页" to Icons.Outlined.Home, "选座" to Icons.Outlined.GridView,
         "我的" to Icons.Outlined.AutoStories, "账号" to Icons.Outlined.Person, "设置" to Icons.Outlined.Settings)
-    LaunchedEffect(state.activeAccountId, state.authenticated) {
-        features.bindAccount(state.activeAccountId, state.authenticated)
+    LaunchedEffect(state.activeAccountId, state.authenticated, state.route) {
+        val returning = keepDestinationFor != null && keepDestinationFor == state.activeAccountId
+        features.bindAccount(state.activeAccountId, state.authenticated,
+            if (returning && tab == 2) previousSection else HubSection.RESERVATIONS)
         regions.bindAccount(state.activeAccountId, state.authenticated)
         maps.bindAccount(state.activeAccountId, state.authenticated)
         nativeAccount.bindAccount(state.activeAccountId, state.authenticated)
         verification.dismiss()
-        if (!state.authenticated) { layoutSelected = false; signOutOpen = false }
+        if (!state.authenticated) {
+            if (keepDestinationFor == null) layoutSelected = false
+            signOutOpen = false
+            vpnOpened = false
+        } else {
+            if (state.viaVpn && !vpnOpened) {
+                vpnOpened = true
+                if (!features.reviewRequested.value &&
+                    (features.vpnDraft != null || !returning)) {
+                    layoutSelected = true
+                    tab = 1
+                }
+            }
+            keepDestinationFor = null
+        }
+    }
+    LaunchedEffect(reviewRequested, state.authenticated, state.vpnExpired, seatState.reservationBusy) {
+        if (state.authenticated && reviewRequested && !state.vpnExpired && !seatState.reservationBusy) {
+            if (tab == 2 && !features.hub.value.loading) features.refreshHub() else tab = 2
+            features.reviewOpened()
+        }
     }
     val activeAccountLabel = state.accounts.firstOrNull { it.id == state.activeAccountId }?.label
     LaunchedEffect(state.activeAccountId, activeAccountLabel, state.authenticated) {
         features.bindAccount(state.activeAccountId, state.authenticated)
         nativeAccount.bindAccount(state.activeAccountId, state.authenticated)
     }
-    LaunchedEffect(tab, layoutSelected, state.authenticated) {
+    LaunchedEffect(tab, layoutSelected, state.activeAccountId, state.authenticated, state.route) {
         if (state.authenticated && tab == 1 && !layoutSelected) features.loadSearch()
-        if (state.authenticated && tab == 2) features.refreshHub()
-        if (mapVisible) maps.refresh()
+        if (state.authenticated && tab == 2 && !features.hub.value.loading) features.refreshHub()
+        if (mapVisible && !features.reviewRequested.value) refreshMap()
     }
     LaunchedEffect(tab, state.activeAccountId, state.authenticated, state.busy,
         mutating, seatState.reservationBusy, accountState.busy, lifecycleState, refreshRegionsAfterSync) {
@@ -151,6 +219,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
         if (tab == 0 && state.authenticated && !state.busy && !mutating &&
             !seatState.reservationBusy && !accountState.busy && lifecycleState == Lifecycle.State.RESUMED) {
             regions.bindAccount(state.activeAccountId, state.authenticated)
+            features.refreshHome()
             if (refreshRegionsAfterSync) {
                 refreshRegionsAfterSync = false
                 regions.refresh()
@@ -206,14 +275,15 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
             when {
                 tab == 0 -> Dashboard(state.copy(busy = state.busy || mutating || seatState.reservationBusy || accountState.busy), hubState, Modifier.padding(padding), viewModel::login,
                     onRefresh = {
-                        refreshRegionsAfterSync = true
-                        viewModel.refresh()
-                        if (state.authenticated) features.refreshHub()
+                        if (state.authenticated && state.viaVpn) {
+                            regions.refresh()
+                        } else {
+                            refreshRegionsAfterSync = true
+                            viewModel.refresh()
+                        }
+                        if (state.authenticated) features.refreshHome(force = true)
                     },
-                    onOpenLibrary = { layoutSelected = false; tab = 1 },
-                    onReservations = { features.selectHubSection(HubSection.RESERVATIONS); tab = 2 }, onAccounts = { tab = 3 },
-                    onOpenMap = { reservationMapReturnTab = null; maps.showRegionSelector(); tab = 1; layoutSelected = true },
-                    onFavorites = { features.selectHubSection(HubSection.FAVORITES); tab = 2 },
+                    onReservations = openReservations, onAccounts = { tab = 3 },
                     regions = regionState, onRefreshRegions = regions::refresh,
                     onVerifyRegions = { state.activeAccountId?.let {
                         verificationOrigin = "regions"; verification.begin(it, regionState.verificationUserId)
@@ -222,8 +292,8 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
                         maps.selectRegion(region)
                         tab = 1
                         layoutSelected = true
-                    }, onLocateSeat = locateReservation)
-                tab == 1 -> if (state.authenticated) key(state.activeAccountId) {
+                    }, onLocateSeat = locateReservation, onRoute = onRoute)
+                tab == 1 -> if (state.authenticated) key(state.activeAccountId, state.route) {
                     val selectionEnabled = !state.busy && !mutating && !seatState.reservationBusy &&
                         !accountState.busy && verificationState.context == null
                     val backFromSeats: () -> Unit = {
@@ -242,7 +312,7 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
                             if (selected) maps.showRegionSelector()
                             layoutSelected = selected
                         },
-                        onRefresh = { if (layoutSelected) maps.refresh() else features.refreshSearch() },
+                        onRefresh = { if (layoutSelected) refreshMap() else features.refreshSearch() },
                         modifier = Modifier.padding(padding).consumeWindowInsets(padding),
                         enabled = selectionEnabled,
                         refreshEnabled = selectionEnabled && !(if (layoutSelected) mapState.loading else seatState.loading || seatState.roomsLoading),
@@ -252,13 +322,14 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
                                 onSelectStart = features::selectStart, onSelectEnd = features::selectEnd, onConfirmReservation = features::confirmReservation,
                                 onDismissReservation = features::dismissReservation, onVerify = verifySearch,
                                 onRetrySearch = features::retrySearch, onRetryRooms = features::retryRooms,
-                                onOpenReservations = { features.dismissReservation(); tab = 2 })
+                                onOpenReservations = openReservations)
                         },
                         layoutContent = {
-                            NativeMapScreen(mapState, onFilter = maps::onFilter, onRefresh = maps::refresh, onLoadRoom = maps::loadRoom,
+                            NativeMapScreen(mapState, onFilter = maps::onFilter, onRefresh = { refreshMap() }, onLoadRoom = maps::loadRoom,
                                 onListMode = maps::setListMode, onSeat = features::selectMappedSeat, onBack = backFromSeats,
                                 onVerify = { state.activeAccountId?.let { verificationOrigin = "map"; verification.begin(it, mapState.verificationUserId) } },
-                                showHeader = false, favoriteSeatIds = favoriteSeatIds, onToggleFavorite = features::toggleFavorite,
+                                showHeader = false, favoriteSeatIds = favoriteSeatIds,
+                                onToggleFavorite = features::toggleFavorite,
                                 onRestoreLayout = {
                                     reservationMapReturnTab = null
                                     maps.showRegionSelector()
@@ -266,27 +337,29 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
                                 })
                             seatState.selectedSeat?.let { seat -> NativeReservationDialog(seatState, seat, features::selectStart,
                                 features::selectEnd, features::confirmReservation, features::dismissReservation, verifySearch,
-                                onOpenReservations = { features.dismissReservation(); tab = 2 }) }
+                                onOpenReservations = openReservations) }
                         },
                     )
-                } else FeatureLoginPrompt(state, Modifier.padding(padding), viewModel::login, viewModel::refresh) { tab = 3 }
+                } else FeatureLoginPrompt(state, Modifier.padding(padding), viewModel::login, viewModel::refresh, onRoute) { tab = 3 }
                 tab == 2 -> if (state.authenticated) LibraryHubScreen(hubState, Modifier.padding(padding), features::refreshHub,
-                    features::selectHubSection, features::loadMoreHistory, onSearch = { layoutSelected = false; tab = 1 }, onOpenMap = { maps.showRegionSelector(); tab = 1; layoutSelected = true },
+                    features::selectHubSection, features::loadMoreHistory, onSearch = { layoutSelected = false; tab = 1 },
                     onFavorite = features::prepareFavoriteBooking,
-                    onRemoveFavorite = features::removeFavorite, onAction = features::performAction, onCancelRecord = features::cancelRecord,
+                    onRemoveFavorite = features::removeFavorite, onAction = features::performAction,
+                    onCancelRecord = if (state.viaVpn) null else features::cancelRecord,
                     onOpenRecord = features::openRecord, onDismissRecord = features::dismissRecord,
+                    routeSelector = { AccessRouteMenu(state.route,
+                        state.canChooseRoute && !seatState.reservationBusy && !mutating && !accountState.busy,
+                        compact = true, onRoute = onRoute) },
+                    onReviewChecked = features::acknowledgeReview,
                     onLocateSeat = locateReservation,
-                    onLocateRecord = { features.locateRecord(it, locateReservation) },
+                    onLocateRecord = { record -> features.locateRecord(record, locateReservation) },
                     favoriteBooking = FavoriteBookingActions(seatState, features::selectFavoriteDate, features::refreshSearch,
                         features::selectStart, features::selectEnd, features::confirmReservation, features::dismissReservation,
-                        verifySearch, onOpenReservations = {
-                            features.dismissReservation()
-                            features.selectHubSection(HubSection.RESERVATIONS)
-                        }))
-                else FeatureLoginPrompt(state, Modifier.padding(padding), viewModel::login, viewModel::refresh) { tab = 3 }
+                        verifySearch, onOpenReservations = openReservations))
+                else FeatureLoginPrompt(state, Modifier.padding(padding), viewModel::login, viewModel::refresh, onRoute) { tab = 3 }
                 tab == 3 -> AccountsScreen(state.copy(busy = state.busy || seatState.reservationBusy || mutating || accountState.busy),
-                    Modifier.padding(padding), viewModel::saveAccount, viewModel::selectAccount, viewModel::deleteAccount, viewModel::login,
-                    onRename = viewModel::renameAccount,
+                    Modifier.padding(padding), viewModel::saveCredentials, viewModel::selectAccount, viewModel::deleteAccount, viewModel::login,
+                    onRename = viewModel::renameAccount, onRoute = onRoute,
                     onChangePassword = {
                         accountMessage = "修改密码当前未实现"
                         Toast.makeText(context, "修改密码当前未实现", Toast.LENGTH_SHORT).show()
@@ -298,12 +371,18 @@ fun LibraryApp(viewModel: MainViewModel, features: LibraryFeatureViewModel, regi
             }
             }
         }
+        state.loginPrompt?.takeIf { vpnSignIn == null }?.let { destination ->
+            AccountEditor(state.activeAccount, destination, state.busy, onDismiss = viewModel::dismissLogin) { id, password, label, remember ->
+                changeConnection { viewModel.submitLogin(id, password, label, remember) }
+            }
+        }
+        vpnSignIn?.let { request -> key(request) { WebVpnSignInDialog(request, viewModel) } }
         if (signOutOpen) SignOutDialog(accountState.accountLabel, state.busy,
             onConfirm = { signOutOpen = false; viewModel.logout() }, onDismiss = { if (!state.busy) signOutOpen = false })
         NativeVerificationDialog(verificationState, verification::refresh, verification::dismiss, onVerified = { proof ->
             features.verificationCompleted(proof, resumeSearch = verificationOrigin == "search")
             verification.dismiss()
-            if (verificationOrigin == "map") maps.refresh()
+            if (verificationOrigin == "map") refreshMap()
             if (verificationOrigin == "regions") regions.onVerified()
         })
         if (extensionOptions.isNotEmpty()) {

@@ -9,7 +9,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 
-/** Native library functions using the same per-account authenticated campus session. */
+/** Native library functions use the verified session for the selected account and route. */
 class LibraryFunctionsRepository(
     private val request: suspend (SavedAccount, String) -> String,
     private val post: suspend (SavedAccount, String, Map<String, String>) -> String,
@@ -46,7 +46,7 @@ class LibraryFunctionsRepository(
         require(selectedRooms.size <= 20) { "请先选择房间，再按座位号查询" }
         val matches = mutableListOf<LibrarySeat>()
         for (room in selectedRooms) {
-            val key = "${account.id}|${query.onDate}|${room.value}"
+            val key = "${account.route}|${account.id}|${query.onDate}|${room.value}"
             val cached = synchronized(catalogs) { catalogs[key]?.takeIf { System.currentTimeMillis() - it.loadedAt < 30_000 } }
             val seats = cached?.seats ?: run {
                 val response = request(account, path("/mapBook/getSeatsByRoom", "room" to room.value, "date" to query.onDate))
@@ -77,7 +77,10 @@ class LibraryFunctionsRepository(
     /** Frequent seats are selected by the school; local bookmarks are stored separately. */
     suspend fun frequentSeats(account: SavedAccount): SeatPage {
         val document = authenticatedPage(account, "/freeBook/fav")
-        val seats = parseSeats(document.selectFirst("#favSeatList")?.html().orEmpty())
+        val list = document.selectFirst("#favSeatList")
+        if (account.route == AccessRoute.WEB_VPN && list == null)
+            throw LoginFailure(FailureKind.PROTOCOL, "无法读取常用座位，请刷新重试")
+        val seats = parseSeats(list?.html().orEmpty())
         return SeatPage(seats, seats.size, null, message = if (seats.isEmpty()) "暂无常用座位" else "")
     }
 
@@ -88,9 +91,16 @@ class LibraryFunctionsRepository(
         parseTimes(request(account, path("/apiExtend/getEndTime", "seat" to seatId, "date" to onDate, "start" to start)))
 
     suspend fun history(account: SavedAccount, offset: Int? = null): ReservationHistory {
-        if (offset == null) return parseHistory(authenticatedPage(account, "/history?type=SEAT"))
+        if (offset == null) {
+            val document = authenticatedPage(account, "/history?type=SEAT")
+            val history = parseHistory(document, route = account.route)
+            if (account.route == AccessRoute.WEB_VPN && !readableHistory(document, history)) {
+                throw LoginFailure(FailureKind.PROTOCOL, "无法识别我的预约，请稍后刷新或切回校园网直连")
+            }
+            return history
+        }
         val json = json(request(account, path("/user/viewMoreHistory", "type" to "SEAT", "offset" to offset.toString())))
-        return parseHistory(LibraryHtml.parse(json.optString("resStr"))).copy(
+        return parseHistory(LibraryHtml.parse(json.optString("resStr")), route = account.route).copy(
             nextOffset = json.optInt("offset", -1).takeIf { it >= 0 && json.optInt("resNum") > 0 },
             message = if (json.optInt("resNum") == 0) "已显示过去一个月的所有记录" else "",
         )
@@ -99,19 +109,30 @@ class LibraryFunctionsRepository(
     suspend fun violations(account: SavedAccount, offset: Int? = null): ReservationHistory {
         if (offset != null) {
             val data = json(request(account, path("/user/viewMoreViolations", "offset" to offset.toString())))
-            return parseHistory(LibraryHtml.parse(data.optString("violationStr"))).copy(
+            return parseHistory(LibraryHtml.parse(data.optString("violationStr")), route = account.route).copy(
                 nextOffset = data.optInt("offset", -1).takeIf { it >= 0 && data.optInt("total") > 0 },
                 message = if (data.optInt("total") == 0) "已显示过去60天所有违约记录" else "",
             )
         }
-        val parsed = parseHistory(authenticatedPage(account, "/user/violations"))
+        val document = authenticatedPage(account, "/user/violations")
+        if (account.route == AccessRoute.WEB_VPN &&
+            document.selectFirst(".myReserveList, #myReserveList, #violationList") == null)
+            throw LoginFailure(FailureKind.PROTOCOL, "无法读取违约记录，请刷新重试")
+        val parsed = parseHistory(document, route = account.route)
         return parsed.copy(message = if (parsed.items.isEmpty()) "暂无违约记录" else parsed.message)
     }
 
-    suspend fun userState(account: SavedAccount): LibraryUserState = parseUserState(authenticatedPage(account, "/self"))
+    suspend fun userState(account: SavedAccount): LibraryUserState {
+        val user = parseUserState(authenticatedPage(account, "/self"))
+        if (account.route == AccessRoute.CAMPUS) return user
+        val guidance = if (user.status in setOf("", "NO_RESERVATION")) user.actionMessage
+            else "取消与座位操作请切回校园网直连，签到需到馆连接图书馆 Wi-Fi。"
+        return user.copy(actions = emptyList(), actionMessage = guidance)
+    }
 
     /** A cancellation is offered only when the account's fresh history exposes that exact action. */
     suspend fun cancelHistory(account: SavedAccount, record: LibraryHistoryItem): ReservationResult {
+        require(account.route == AccessRoute.CAMPUS) { "取消预约请切回校园网直连" }
         val operation = "${account.id}|${record.id}"
         synchronized(cancellationsInFlight) {
             require(cancellationsInFlight.add(operation)) { "正在处理这条预约，请等待结果后刷新记录" }
@@ -133,7 +154,7 @@ class LibraryFunctionsRepository(
         val response = if (matched.cancelMethod == "POST") {
             require(LibraryRepository.stripBasePath(url.encodedPath) == "/reservation/cancel" && !matched.reservationId.isNullOrBlank()) { "取消操作参数异常，请更新记录" }
             val form = freshDocument.select("form[action][method]").firstOrNull {
-                schoolPath(it.attr("action")) == action && it.attr("method").equals("post", true) &&
+                historyPath(it.attr("action"), account.route, form = true) == action && it.attr("method").equals("post", true) &&
                     it.selectFirst("input[name=id]")?.attr("value") == matched.reservationId
             } ?: throw IllegalArgumentException("预约状态已改变，请同步记录后重试")
             val fields = form.select("input[type=hidden][name]").associate { it.attr("name") to it.attr("value") }
@@ -281,24 +302,37 @@ class LibraryFunctionsRepository(
 
     suspend fun prepareReservation(account: SavedAccount, selection: ReservationSelection): PreparedReservation {
         val document = authenticatedPage(account, "/self")
-        val form = document.selectFirst("form#reserveForm[action]")?.takeIf {
-            LibraryHtml.schoolPath(it.attr("action")) in setOf("/selfRes", "/apiExtend/resSpecial") && it.attr("method").equals("post", true)
+        if (account.route == AccessRoute.WEB_VPN &&
+            document.select("#sysUsername").singleOrNull()?.attr("value") != account.username) throw VpnIdentityMismatch()
+        val form = document.selectFirst("form#reserveForm[action]")?.takeIf { it.attr("method").equals("post", true) }
+            ?: throw LoginFailure(FailureKind.PROTOCOL, "预约接口已变更，请更新应用后重试")
+        val action = form.attr("action")
+        val actionPath = when (account.route) {
+            AccessRoute.WEB_VPN -> WebVpnPolicy.bookingAction(action)
+            AccessRoute.CAMPUS -> LibraryHtml.schoolPath(action)?.takeIf { it in setOf("/selfRes", "/apiExtend/resSpecial") }
         }
             ?: throw LoginFailure(FailureKind.PROTOCOL, "预约接口已变更，请更新应用后重试")
         val fields = form.select("input[type=hidden][name]").associate { it.attr("name") to it.attr("value") }
         if (fields["SYNCHRONIZER_TOKEN"].isNullOrBlank())
             throw LoginFailure(FailureKind.PROTOCOL, "预约页面缺少校验令牌，请重试")
+        if (account.route == AccessRoute.WEB_VPN && (document.select("form#reserveForm").size != 1 ||
+                form.select("input[name=SYNCHRONIZER_TOKEN]").size != 1 ||
+                form.select("input[name=SYNCHRONIZER_URI]").size != 1 ||
+                fields["SYNCHRONIZER_URI"] !in setOf("/self", "/seat/self"))) {
+            throw LoginFailure(FailureKind.PROTOCOL, "无法确认 WebVPN 预约表单，请切回校园网直连")
+        }
         val scripts = document.select("script").joinToString("\n") { it.data() }
         // Verification-enabled installations require a server-validated native challenge.
         val verification = scripts.contains(Regex("""reservationCaptcha[^\n]*(?:\.html|\.append|captcha|Captcha)""")) ||
             form.selectFirst("input[name=authid]")?.attr("value")?.let { it.isNotBlank() && it != "-1" } == true
-        return PreparedReservation(selection, fields, verification, account.id, actionPath = LibraryHtml.schoolPath(form.attr("action"))!!)
+        return PreparedReservation(selection, fields, verification, account.id, actionPath = actionPath, route = account.route)
     }
 
     /** Call only after the user confirms the displayed seat, date and times. */
-    suspend fun reserve(account: SavedAccount, reservation: PreparedReservation): ReservationResult {
+    suspend fun reserve(account: SavedAccount, reservation: PreparedReservation, onDispatch: () -> Unit = {}): ReservationResult {
         require(!reservation.verificationRequired || !reservation.verificationAuthId.isNullOrBlank()) { "请先完成预约图片验证" }
         require(reservation.accountId == account.id) { "账号已切换，请重新选择座位" }
+        require(reservation.route == account.route) { "访问方式已切换，请重新选择座位" }
         val selection = reservation.selection
         require(runCatching { LocalDate.parse(selection.onDate) }.isSuccess && selection.seat.id.matches(Regex("[0-9]+"))) {
             "预约日期或座位参数无效，请重新选择"
@@ -314,8 +348,9 @@ class LibraryFunctionsRepository(
             "start" to selection.start.value, "end" to selection.end.value) +
             reservation.verificationAuthId?.let { mapOf("authid" to it) }.orEmpty()
         val token = requireNotNull(fields["SYNCHRONIZER_TOKEN"])
-        markSubmitted(account.id, "reserve", token)
         require(reservation.actionPath in setOf("/selfRes", "/apiExtend/resSpecial")) { "预约接口无效，请重新选择座位" }
+        markSubmitted(account.id, "reserve", token)
+        onDispatch()
         val response = post(account, reservation.actionPath, fields)
         val document = LibraryHtml.parse(response)
         if (LibraryHtml.isLoginPage(document))
@@ -339,12 +374,35 @@ class LibraryFunctionsRepository(
     }
 
     companion object {
-        /** Normalize only URLs on the school origin, never an external form/link target. */
-        private fun schoolPath(target: String): String? {
-            val base = (LibraryRepository.BASE_URL + "/").toHttpUrl()
-            val url = base.resolve(target.trim()) ?: return null
-            if (target.isBlank() || url.scheme != base.scheme || url.host != base.host || url.port != base.port ||
-                url.username.isNotBlank() || url.password.isNotBlank()) return null
+        /** A maintenance notice can reuse the same list and row tags as an actual reservation. */
+        private fun readableHistory(document: Document, history: ReservationHistory): Boolean {
+            val list = document.select(".myReserveList, #myReserveList").singleOrNull() ?: return false
+            if (history.items.isNotEmpty()) return history.items.all { item ->
+                item.reservationId != null || item.status in ReservationStatuses.knownLabels ||
+                    item.schedule.date != null || (item.schedule.begin != null && item.schedule.end != null)
+            }
+            val copy = list.clone()
+            copy.select("#moreBlock, script, style").remove()
+            val text = copy.text().trim()
+            return text.isEmpty() || listOf("暂无预约", "没有预约", "暂无记录", "暂无数据", "没有记录").any { it in text }
+        }
+
+        /** Extract a relative history path. Neither legacy URLs nor the HTML's host are used for transport. */
+        private fun historyPath(target: String, route: AccessRoute, form: Boolean = false): String? {
+            val raw = target.trim()
+            if (raw.isEmpty() || '\\' in raw || raw.startsWith("//") || raw.any { it.isISOControl() }) return null
+            val origin = if (route == AccessRoute.WEB_VPN) WebVpnPolicy.BASE else LibraryRepository.BASE_URL
+            val base = "$origin/".toHttpUrl()
+            val url = base.resolve(raw) ?: return null
+            if (url.username.isNotBlank() || url.password.isNotBlank() || url.fragment != null) return null
+            if (url.scheme != base.scheme || url.host != base.host || url.port != base.port) {
+                // Some campus history fragments still contain the old fixed IP in these two fields.
+                if (route != AccessRoute.CAMPUS || !raw.startsWith("http://10.1.20.7/") ||
+                    url.host != "10.1.20.7" || url.port != 80 || url.scheme != "http") return null
+                if (form) return "/reservation/cancel".takeIf { raw == "http://10.1.20.7/reservation/cancel" }
+                if (!raw.startsWith("http://10.1.20.7/view?") || url.encodedPath != "/view" ||
+                    url.querySize != 2 || url.queryParameterNames != setOf("type", "id")) return null
+            }
             return LibraryRepository.stripBasePath(url.encodedPath) + (url.encodedQuery?.let { "?$it" } ?: "")
         }
 
@@ -425,11 +483,12 @@ class LibraryFunctionsRepository(
                 response.contains("clickVerifyCode(") || response.contains("您操作的频率太快"))
         }
 
-        fun parseHistory(document: Document, referenceDate: LocalDate = LocalDate.now(ZoneId.of("Asia/Shanghai"))): ReservationHistory {
+        fun parseHistory(document: Document, referenceDate: LocalDate = LocalDate.now(ZoneId.of("Asia/Shanghai")),
+            route: AccessRoute = AccessRoute.CAMPUS): ReservationHistory {
             val container = document.selectFirst(".myReserveList, #myReserveList") ?: document.body()
             val items = container.select("dl").filterNot { it.id() == "moreBlock" || it.select("dd").isEmpty() }.map { item ->
                 val details = item.select("dd").map { it.text() }.filter { it.isNotBlank() }
-                val detail = item.select("a[href]").mapNotNull { schoolPath(it.attr("href")) }.firstOrNull {
+                val detail = item.select("a[href]").mapNotNull { historyPath(it.attr("href"), route) }.firstOrNull {
                     val url = (LibraryRepository.BASE_URL + it).toHttpUrl()
                     LibraryRepository.stripBasePath(url.encodedPath) == "/view" && url.queryParameter("type") == "SEAT" &&
                         url.queryParameter("id")?.matches(Regex("[0-9]+")) == true
@@ -449,15 +508,16 @@ class LibraryFunctionsRepository(
                 val inactive = ReservationStatuses.isInactive(status)
                 val reservationForm = item.select("form[action][method]").firstOrNull {
                     val id = it.selectFirst("input[name=id]")?.attr("value")
-                    schoolPath(it.attr("action")) == "/reservation/cancel" &&
+                    historyPath(it.attr("action"), route, form = true) == "/reservation/cancel" &&
                         it.attr("method").equals("post", true) && id?.matches(Regex("[0-9]+")) == true &&
                         (detailId == null || id == detailId)
                 }
                 // A cancellation form also identifies the server record when its detail link is absent.
                 val serverId = detailId ?: reservationForm?.selectFirst("input[name=id]")?.attr("value")
-                val cancelForm = reservationForm?.takeUnless { inactive }
-                val cancel = cancelForm?.let { schoolPath(it.attr("action")) }
-                    ?: if (inactive) null else item.select("a[href]").mapNotNull { schoolPath(it.attr("href")) }
+                val canCancel = !inactive && route == AccessRoute.CAMPUS
+                val cancelForm = reservationForm?.takeIf { canCancel }
+                val cancel = cancelForm?.let { historyPath(it.attr("action"), route, form = true) }
+                    ?: if (!canCancel) null else item.select("a[href]").mapNotNull { historyPath(it.attr("href"), route) }
                         .firstOrNull {
                             val url = (LibraryRepository.BASE_URL + it).toHttpUrl()
                             url.encodedPath.contains("cancel", true) &&
@@ -546,7 +606,12 @@ class LibraryFunctionsRepository(
             val explicitFailure = document.select(".errors, .error, .alert-danger").any { it.text().isNotBlank() }
             val confirmed = !explicitFailure && !inactiveReceipt && ((activeReceipt && !message.contains("失败")) || message in successMessages)
             if (receipt != null && confirmed && message == "已提交预约，请在我的预约中确认结果") message = "预约成功"
-            return ReservationResult(confirmed, message, receipt)
+            // A gateway can return an HTTP 200 error page after the school received the POST.
+            // Only an explicit booking refusal makes it safe to release the pending review.
+            val refused = listOf("不可预约", "无法预约", "不能预约", "已被预约", "已被占用", "该时段已满",
+                "预约已满", "预约时间冲突", "时段冲突", "已有预约", "不在预约时间").any { it in message }
+            val unknown = !confirmed && (!refused || activeReceipt || inactiveReceipt)
+            return ReservationResult(confirmed, message, receipt, outcomeUncertain = unknown)
         }
     }
 }

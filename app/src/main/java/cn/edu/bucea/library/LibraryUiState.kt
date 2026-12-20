@@ -1,6 +1,16 @@
 package cn.edu.bucea.library
 
-data class AccountSummary(val id: String, val username: String, val label: String)
+import cn.edu.bucea.library.data.AccessRoute
+
+data class AccountSummary(
+    val id: String, val username: String, val label: String,
+    val hasWebVpn: Boolean = false, val hasLibraryPassword: Boolean = true,
+) {
+    internal fun configuredFor(route: AccessRoute) = when (route) {
+        AccessRoute.CAMPUS -> hasLibraryPassword
+        AccessRoute.WEB_VPN -> hasWebVpn
+    }
+}
 
 enum class CampusAccess { UNKNOWN, CHECKING, REACHABLE, UNREACHABLE }
 
@@ -25,4 +35,19 @@ data class LibraryUiState(
     val overview: LibraryOverview? = null,
     val overviewStale: Boolean = true,
     val campusAccess: CampusAccess = CampusAccess.UNKNOWN,
-)
+    val route: AccessRoute = AccessRoute.CAMPUS,
+    val loginPrompt: AccessRoute? = null,
+    val vpnExpired: Boolean = false,
+) {
+    val viaVpn get() = route == AccessRoute.WEB_VPN
+    val activeAccount get() = accounts.firstOrNull { it.id == activeAccountId }
+    val canChooseRoute get() = loginPrompt == null &&
+        (!busy || (!viaVpn && !authenticated && campusAccess == CampusAccess.CHECKING))
+    val connected get() = if (viaVpn) authenticated else campusAccess == CampusAccess.REACHABLE
+    val loginAvailable get() = viaVpn || connected
+
+    internal fun needsCredentials(destination: AccessRoute): Boolean {
+        val current = activeAccount ?: return accounts.isEmpty()
+        return !current.configuredFor(destination)
+    }
+}

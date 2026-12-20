@@ -69,4 +69,29 @@ class CurrentWebsiteCompatibilityTest {
         repo.reserve(account, prepared)
         assertEquals("/apiExtend/resSpecial", postPath)
     }
+
+    @Test fun vpnBookingDoesNotCrossRoutesOrResubmitAnUncertainWrite() = runTest {
+        val vpn = account.copy(route = AccessRoute.WEB_VPN)
+        var posts = 0
+        val repo = LibraryFunctionsRepository(request = { _, path ->
+            assertEquals("/self", path)
+            """<input id="sysUsername" value="${vpn.username}">
+                <form id="reserveForm" method="post" action="/seat/apiExtend/resSpecial">
+                <input type="hidden" name="SYNCHRONIZER_TOKEN" value="one-use">
+                <input type="hidden" name="SYNCHRONIZER_URI" value="/seat/self"></form>"""
+        }, post = { _, path, fields ->
+            posts++
+            assertEquals("/apiExtend/resSpecial", path)
+            assertEquals("/seat/self", fields["SYNCHRONIZER_URI"])
+            throw java.net.SocketTimeoutException()
+        })
+        val selection = ReservationSelection(day, LibrarySeat("12", "A12", "阅览室", "座位空闲", true),
+            LibraryOption("540", "09:00"), LibraryOption("600", "10:00"))
+        val prepared = repo.prepareReservation(vpn, selection)
+        assertTrue(runCatching { repo.reserve(account, prepared) }.exceptionOrNull() is IllegalArgumentException)
+        assertEquals(0, posts)
+        assertTrue(runCatching { repo.reserve(vpn, prepared) }.exceptionOrNull() is java.net.SocketTimeoutException)
+        assertTrue(runCatching { repo.reserve(vpn, prepared) }.isFailure)
+        assertEquals(1, posts)
+    }
 }
