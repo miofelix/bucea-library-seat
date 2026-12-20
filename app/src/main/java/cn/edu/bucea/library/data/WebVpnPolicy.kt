@@ -21,6 +21,8 @@ internal object WebVpnPolicy {
 
     private val reads = setOf(
         "/map", "/mapBook/mapSummary", "/mapBook/getSeatsByRoom",
+        "/freeBook/ajaxGetRooms", "/freeBook/ajaxSearch", "/freeBook/fav",
+        "/user/violations", "/user/viewMoreViolations",
         "/freeBook/ajaxGetTime", "/apiExtend/getEndTime", "/self", "/history",
         "/user/viewMoreHistory", "/view", "/logout", "/cap/checkCaptcha",
     )

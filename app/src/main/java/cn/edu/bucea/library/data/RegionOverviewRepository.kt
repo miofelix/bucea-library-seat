@@ -137,7 +137,7 @@ class RegionOverviewRepository(
 
         private fun errorMessage(error: Exception): String = when (error) {
             is LoginFailure -> error.message
-            is IOException -> "区域查询连接失败，请检查校园网络后重试"
+            is IOException -> "区域查询连接失败，请检查网络后重试"
             else -> "区域数据无法读取，请稍后重试"
         }
 

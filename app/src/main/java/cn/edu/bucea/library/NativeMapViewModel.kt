@@ -207,9 +207,10 @@ internal class NativeMapCoordinator(
         else loadRooms(account)
         if (draft != null) {
             val updated = mutableState.value
-            if (updated.filters["onDate"] == draft.date && updated.rooms.any { it.id == draft.roomId && it.name == draft.room }) {
-                requestedRoomId = draft.roomId
-                loadLayout(account, draft.roomId)
+            val matched = draft.resolveRoom(updated.rooms)
+            if (updated.filters["onDate"] == draft.date && matched != null) {
+                requestedRoomId = matched.id
+                loadLayout(account, matched.id)
             }
             currentCoroutineContext().ensureActive()
             if (!mutableState.value.verificationRequired) onReady?.invoke(mutableState.value)

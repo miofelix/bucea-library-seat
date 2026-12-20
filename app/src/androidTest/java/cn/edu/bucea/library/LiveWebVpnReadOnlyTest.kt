@@ -19,6 +19,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.edu.bucea.library.data.*
 import cn.edu.bucea.library.data.models.ReservationSelection
+import cn.edu.bucea.library.data.models.SeatQuery
 import cn.edu.bucea.library.ocr.DdddOcr
 import cn.edu.bucea.library.ui.LibraryTheme
 import cn.edu.bucea.library.ui.NativeReservationDialog
@@ -53,9 +54,12 @@ class LiveWebVpnReadOnlyTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 
+    private fun unusedSandbox() = context.packageName in setOf("cn.edu.bucea.library.sandbox", "cn.edu.bucea.library.sandbox.qa") &&
+        AccountStore(context).accounts().isEmpty() && AccountStore(context).activeAccountId == null
+
     private fun requireOptIn(name: String) {
-        assumeTrue("Opt in on the sandbox package only", context.packageName == "cn.edu.bucea.library.sandbox" &&
-            InstrumentationRegistry.getArguments().getString(name) == "true")
+        assumeTrue("Opt in on an unused test package only", InstrumentationRegistry.getArguments().getString(name) == "true" &&
+            unusedSandbox())
     }
 
     private fun readOnce(): WebVpnCredentials {
@@ -114,12 +118,29 @@ class LiveWebVpnReadOnlyTest {
                 assertTrue(!form.fields["SYNCHRONIZER_TOKEN"].isNullOrEmpty())
                 assertEquals("/self", LibraryHtml.schoolPath(form.fields["SYNCHRONIZER_URI"].orEmpty()))
                 functions.history(account)
+                checkSharedReads(functions, account)
                 // There is intentionally no call to reserve, cancel, check in or any seat action.
             }
         } finally {
             WebVpnSessions.release()
             context.deleteSharedPreferences(filename)
         }
+    }
+
+    /** Exercise the same read paths as the campus UI, without printing user data or page content. */
+    private suspend fun checkSharedReads(functions: LibraryFunctionsRepository, account: SavedAccount) {
+        val options = functions.options(account)
+        val building = options.buildings.first { it.value != "null" }
+        val room = functions.rooms(account, building.value).first { it.value != "null" }
+        val matches = functions.search(account, SeatQuery(options.dates.last().value,
+            building = building.value, room = room.value))
+        assertFalse("The school requested additional verification", matches.verificationRequired)
+        assertTrue("Expected a readable search result", matches.seats.isNotEmpty() || matches.message.isNotBlank())
+        val status = functions.userState(account)
+        assertTrue("Expected a read-only reservation status", status.status.isNotBlank() && status.actions.isEmpty())
+        functions.frequentSeats(account)
+        val violations = functions.violations(account)
+        assertTrue("No cross-route actions on records", violations.items.all { it.cancelPath == null })
     }
 
     /** End-to-end Compose handoff. Runs only in an unused sandbox and selects no mutation control. */
@@ -205,7 +226,7 @@ class LiveWebVpnReadOnlyTest {
     }
 
     @Test fun findsTimeSheetAndDestinationInSecureComposeWindows() = runBlocking<Unit> {
-        assumeTrue(context.packageName == "cn.edu.bucea.library.sandbox" && AccountStore(context).accounts().isEmpty())
+        assumeTrue(unusedSandbox())
         val activity = instrumentation.startActivitySync(Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)) as MainActivity
         val open = mutableStateOf(true)

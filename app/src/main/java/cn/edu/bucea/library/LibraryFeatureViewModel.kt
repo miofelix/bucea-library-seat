@@ -117,7 +117,7 @@ class LibraryFeatureViewModel internal constructor(
         boundAccountId = id
         boundRoute = route
         authenticated = loggedIn
-        favoriteIdsState.value = if (loggedIn && id != null && !viaVpn) favorites.seats(id).mapTo(mutableSetOf()) { it.id } else emptySet()
+        favoriteIdsState.value = if (loggedIn && id != null) favorites.seats(id).mapTo(mutableSetOf()) { it.id } else emptySet()
         pages.clear(); pageOffsets.clear(); backendSeats.clear(); requestedQuery = null; failedPageRequest = null
         requestedRoom = null; optionsReadFailed = false
         selectedDate = null; historyOffset = null; extensionState.value = emptyList()
@@ -139,7 +139,6 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun loadSearch(favorite: NativeSeat? = null, force: Boolean = false) {
-        if (viaVpn) return
         if (favorite != null) pendingFavorite = favorite
         if (optionsJob?.isActive == true || searchState.value.reservationBusy) return
         val today = LocalDate.now(ZoneId.of("Asia/Shanghai"))
@@ -256,11 +255,10 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun searchSeats() {
-        if (viaVpn) return
         val current = searchState.value
         if (current.loading || current.reservationBusy || current.roomsLoading || current.roomsError != null) return
         val room = current.filters["room"]
-        if (!room.isNullOrBlank() && current.options["room"].orEmpty().none { it.value == room }) return
+        if (!room.isNullOrBlank() && room != "null" && current.options["room"].orEmpty().none { it.value == room }) return
         if (searchState.value.options.isEmpty()) { loadSearch(); return }
         if (optionsDate != LocalDate.now(ZoneId.of("Asia/Shanghai"))) { loadSearch(force = true); return }
         pages.clear(); pageOffsets.clear(); requestedQuery = query()
@@ -329,15 +327,15 @@ class LibraryFeatureViewModel internal constructor(
 
     private fun nativeSeat(seat: LibrarySeat): NativeSeat = NativeSeat(seat.id, seat.label, seat.room,
         status = seat.status, available = seat.available,
-        localFavorite = !viaVpn && boundAccountId?.let { id -> favorites.seats(id).any { it.id == seat.id } } == true)
+        localFavorite = boundAccountId?.let { id -> favorites.seats(id).any { it.id == seat.id } } == true)
 
     // Kept for callers from older screen fixtures; results no longer paginate.
     fun nextPage() = Unit
     fun previousPage() = Unit
 
     fun toggleFavorite(seat: NativeSeat) {
-        if (viaVpn) return
         val id = boundAccountId ?: return
+        if (!authenticated || accounts.activeAccountId != id || accounts.route != boundRoute) return
         val model = backendSeats[seat.id] ?: LibrarySeat(seat.id, seat.name, seat.location, seat.status, seat.available)
         val wasFavorite = favorites.seats(id).any { it.id == seat.id }
         favorites.toggle(id, model)
@@ -527,7 +525,8 @@ class LibraryFeatureViewModel internal constructor(
     fun acknowledgeReview() {
         val id = boundAccountId ?: return
         val state = hubState.value
-        if (!viaVpn || !authenticated || state.loading || state.error != null || !state.reviewReady) return
+        if (!viaVpn || !authenticated || state.section != HubSection.RESERVATIONS ||
+            state.loading || state.error != null || !state.reviewReady) return
         runCatching { accounts.clearVpnReview(id) }.onSuccess {
             hubState.update { it.copy(reviewReady = false, reviewMessage = null) }
         }.onFailure { feedbackEvents.trySend("无法保存核对状态，请重试") }
@@ -559,7 +558,7 @@ class LibraryFeatureViewModel internal constructor(
                         historyItems.clear()
                         // Fresh records restore cancellation independently of Wi-Fi-only seat actions.
                         actionRefreshRequired = false
-                        // The WebVPN history is a read-only timeline. Do not poll campus-only seat actions.
+                        // Avoid fetching other pages when only a pending submission needs reconciliation.
                         val resolvedItems = if (viaVpn) result.items else resolveHistoryItems(current, result.items)
                         currentHistory = resolvedItems
                         val records = resolvedItems.map(::hubRecord)
@@ -571,7 +570,7 @@ class LibraryFeatureViewModel internal constructor(
                             selectedRecord = it.selectedRecord?.let { selected -> records.firstOrNull { record -> record.id == selected.id } },
                             currentStatus = result.userStatus, notice = operationNotice(result.message)) }
                         historyOffset = result.nextOffset
-                        if (viaVpn) return@launch
+                        if (review != null) return@launch
                     }
                     HubSection.FAVORITES -> {
                         val saved = favorites.seats(current.id)
@@ -597,6 +596,7 @@ class LibraryFeatureViewModel internal constructor(
                         historyOffset = result.nextOffset
                     }
                 }
+                if (viaVpn && section != HubSection.RESERVATIONS) return@launch
                 val user = functions.userState(current)
                 val currentReservation = CurrentReservationDetails.readReservation(user, currentHistory,
                     readHistory = { functions.history(current).items },
@@ -605,7 +605,7 @@ class LibraryFeatureViewModel internal constructor(
                 val currentDetails = currentReservation?.let(CurrentReservationDetails::canonicalDetails).orEmpty()
                 val currentRecord = currentReservation?.let { item ->
                     hubRecord(item).copy(details = currentDetails,
-                        canCancel = item.cancelPath != null && CurrentReservationDetails.isAwaitingCheckIn(item))
+                        canCancel = !viaVpn && item.cancelPath != null && CurrentReservationDetails.isAwaitingCheckIn(item))
                 }
                 actionRefreshRequired = false
                 hubState.update { it.copy(currentStatus = user.status, currentDetails = currentDetails,
@@ -720,9 +720,12 @@ class LibraryFeatureViewModel internal constructor(
         val id = boundAccountId ?: return
         val seat = state.selectedSeat ?: return
         val date = selectedDate ?: return
-        val layout = map.layout ?: return
-        if (map.filters["onDate"] != date || layout.cells.none { it.seat?.id == seat.id && !it.localOnly }) return
-        vpnDraft = WebVpnDraft(id, date, layout.roomId, layout.roomName, seat.id, seat.name, state.selectedStart, state.selectedEnd)
+        val layout = map.layout?.takeIf { layout ->
+            map.filters["onDate"] == date && layout.cells.any { it.seat?.id == seat.id && !it.localOnly }
+        }
+        // Search results and saved seats carry a room name but may not have loaded a map yet.
+        vpnDraft = WebVpnDraft(id, date, layout?.roomId, layout?.roomName ?: seat.location,
+            seat.id, seat.name, state.selectedStart, state.selectedEnd)
     }
 
     internal fun resumeVpnSelection(draft: WebVpnDraft, map: NativeMapState) {
@@ -786,7 +789,6 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun selectHubSection(section: HubSection) {
-        if (viaVpn && section != HubSection.RESERVATIONS) return
         if (hubState.value.loading || actionJob?.isActive == true) return
         dismissRecord()
         historyItems.clear(); historyOffset = null
@@ -815,9 +817,9 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun removeFavorite(item: HubFavorite) {
-        if (viaVpn) return
         if (!item.local || hubState.value.section != HubSection.FAVORITES) return
         val id = boundAccountId ?: return
+        if (!authenticated || accounts.activeAccountId != id || accounts.route != boundRoute) return
         val existed = favorites.seats(id).any { it.id == item.id }
         favorites.remove(id, item.id)
         favoriteIdsState.value = favorites.seats(id).mapTo(mutableSetOf()) { it.id }
@@ -829,7 +831,6 @@ class LibraryFeatureViewModel internal constructor(
 
     /** Fetch the current account's valid dates; choosing a favorite never changes destinations. */
     fun prepareFavoriteBooking(item: HubFavorite) {
-        if (viaVpn) return
         if (searchState.value.reservationBusy) return
         pendingFavorite = null
         searchJob?.cancel()
@@ -843,7 +844,6 @@ class LibraryFeatureViewModel internal constructor(
     }
 
     fun selectFavoriteDate(item: HubFavorite, onDate: String): Boolean {
-        if (viaVpn) return false
         val state = searchState.value
         if (state.loading || state.reservationBusy || state.error != null || optionsJob?.isActive == true ||
             state.options["onDate"].orEmpty().none { it.value == onDate }) return false

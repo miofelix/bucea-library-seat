@@ -93,6 +93,16 @@ class WebVpnPolicyTest {
             assertThrows(LoginFailure::class.java) { WebVpnPolicy.redirect("GET", 302, url.toHttpUrl()) }
     }
 
+    @Test fun sharedSearchAndAccountPagesAreReadOnlyAndStayOnTheProxy() {
+        for (path in listOf("/freeBook/ajaxGetRooms?id=2", "/freeBook/ajaxSearch?offset=0", "/freeBook/fav",
+            "/user/violations", "/user/viewMoreViolations?offset=10")) {
+            assertEquals(proxy + path, WebVpnPolicy.url(path, "GET").toString())
+            assertThrows(LoginFailure::class.java) { WebVpnPolicy.url(path, "POST") }
+        }
+        for (path in listOf("/user/updateCredentials", "/user/stopUsing", "/user/leave", "/reservation/cancel", "/user/checkIn"))
+            assertThrows(LoginFailure::class.java) { WebVpnPolicy.url(path, "GET") }
+    }
+
     @Test fun webViewCookieCopyIsScopedAndRetainsEqualsInValues() {
         val cookies = WebVpnPolicy.importCookies("session=abc==; door=sample; empty=; invalid; session=other")
         assertEquals(listOf("abc==", "sample"), cookies.map { it.value })

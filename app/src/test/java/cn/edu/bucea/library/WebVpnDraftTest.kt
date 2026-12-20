@@ -37,6 +37,17 @@ class WebVpnDraftTest {
         }
     }
 
+    @Test fun aSearchOrFavoriteDraftRequiresAUniqueRoomAndTheSameOnlineSeat() {
+        val searchDraft = draft.copy(roomId = null, room = "大兴图书馆 二层")
+        val regions = listOf(NativeMapRoom("1", "一层"), NativeMapRoom("2", "二层"))
+        assertEquals(seat, searchDraft.recheck(account, map.copy(rooms = regions)))
+        assertNull(searchDraft.recheck(account, map.copy(rooms = regions + NativeMapRoom("3", "二层"))))
+        assertNull(searchDraft.recheck(account, map.copy(rooms = listOf(NativeMapRoom("3", "二层")))))
+        assertNull(searchDraft.recheck(account, map.copy(rooms = regions,
+            layout = room.copy(cells = listOf(cell.copy(localOnly = true))))))
+        assertNull(searchDraft.copy(room = "十二层").resolveRoom(regions))
+    }
+
     @Test fun staleTimesAndVerificationResponsesCannotEnableConfirmation() {
         val starts = SeatTimes(listOf(LibraryOption("600", "10:00")))
         val ends = SeatTimes(listOf(LibraryOption("660", "11:00")))

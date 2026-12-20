@@ -9,7 +9,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 
-/** Native library functions using the same per-account authenticated campus session. */
+/** Native library functions use the verified session for the selected account and route. */
 class LibraryFunctionsRepository(
     private val request: suspend (SavedAccount, String) -> String,
     private val post: suspend (SavedAccount, String, Map<String, String>) -> String,
@@ -46,7 +46,7 @@ class LibraryFunctionsRepository(
         require(selectedRooms.size <= 20) { "请先选择房间，再按座位号查询" }
         val matches = mutableListOf<LibrarySeat>()
         for (room in selectedRooms) {
-            val key = "${account.id}|${query.onDate}|${room.value}"
+            val key = "${account.route}|${account.id}|${query.onDate}|${room.value}"
             val cached = synchronized(catalogs) { catalogs[key]?.takeIf { System.currentTimeMillis() - it.loadedAt < 30_000 } }
             val seats = cached?.seats ?: run {
                 val response = request(account, path("/mapBook/getSeatsByRoom", "room" to room.value, "date" to query.onDate))
@@ -77,7 +77,10 @@ class LibraryFunctionsRepository(
     /** Frequent seats are selected by the school; local bookmarks are stored separately. */
     suspend fun frequentSeats(account: SavedAccount): SeatPage {
         val document = authenticatedPage(account, "/freeBook/fav")
-        val seats = parseSeats(document.selectFirst("#favSeatList")?.html().orEmpty())
+        val list = document.selectFirst("#favSeatList")
+        if (account.route == AccessRoute.WEB_VPN && list == null)
+            throw LoginFailure(FailureKind.PROTOCOL, "无法读取常用座位，请刷新重试")
+        val seats = parseSeats(list?.html().orEmpty())
         return SeatPage(seats, seats.size, null, message = if (seats.isEmpty()) "暂无常用座位" else "")
     }
 
@@ -106,16 +109,26 @@ class LibraryFunctionsRepository(
     suspend fun violations(account: SavedAccount, offset: Int? = null): ReservationHistory {
         if (offset != null) {
             val data = json(request(account, path("/user/viewMoreViolations", "offset" to offset.toString())))
-            return parseHistory(LibraryHtml.parse(data.optString("violationStr"))).copy(
+            return parseHistory(LibraryHtml.parse(data.optString("violationStr")), route = account.route).copy(
                 nextOffset = data.optInt("offset", -1).takeIf { it >= 0 && data.optInt("total") > 0 },
                 message = if (data.optInt("total") == 0) "已显示过去60天所有违约记录" else "",
             )
         }
-        val parsed = parseHistory(authenticatedPage(account, "/user/violations"))
+        val document = authenticatedPage(account, "/user/violations")
+        if (account.route == AccessRoute.WEB_VPN &&
+            document.selectFirst(".myReserveList, #myReserveList, #violationList") == null)
+            throw LoginFailure(FailureKind.PROTOCOL, "无法读取违约记录，请刷新重试")
+        val parsed = parseHistory(document, route = account.route)
         return parsed.copy(message = if (parsed.items.isEmpty()) "暂无违约记录" else parsed.message)
     }
 
-    suspend fun userState(account: SavedAccount): LibraryUserState = parseUserState(authenticatedPage(account, "/self"))
+    suspend fun userState(account: SavedAccount): LibraryUserState {
+        val user = parseUserState(authenticatedPage(account, "/self"))
+        if (account.route == AccessRoute.CAMPUS) return user
+        val guidance = if (user.status in setOf("", "NO_RESERVATION")) user.actionMessage
+            else "取消与座位操作请切回校园网直连，签到需到馆连接图书馆 Wi-Fi。"
+        return user.copy(actions = emptyList(), actionMessage = guidance)
+    }
 
     /** A cancellation is offered only when the account's fresh history exposes that exact action. */
     suspend fun cancelHistory(account: SavedAccount, record: LibraryHistoryItem): ReservationResult {

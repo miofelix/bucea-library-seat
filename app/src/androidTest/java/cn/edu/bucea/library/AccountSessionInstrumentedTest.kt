@@ -22,6 +22,8 @@ import cn.edu.bucea.library.data.AccountStore
 import cn.edu.bucea.library.data.AccessRoute
 import cn.edu.bucea.library.data.SessionCookieJar
 import cn.edu.bucea.library.data.WebVpnSessions
+import cn.edu.bucea.library.data.SeatFavoritesStore
+import cn.edu.bucea.library.ui.HubSection
 import okhttp3.Cookie
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
@@ -201,6 +203,76 @@ class AccountSessionInstrumentedTest {
                 assertNull(vm.vpnSignIn.value)
                 assertEquals(first.id, store.activeAccountId)
             } finally { lifecycle.clear() }
+        }
+    }
+
+    @Test fun bothRoutesShareFavoritesAndWebVpnCanUseEveryReadOnlySection() = runBlocking<Unit> {
+        withContext(Dispatchers.Main) {
+            val store = AccountStore(context)
+            val original = store.save("209999990050", "synthetic", "甲")
+            store.route = AccessRoute.WEB_VPN
+            val account = store.prepareVpn(original.username, "", "").also(store::saveVpn)
+            val date = "2030-06-12"
+            val seat = """<li id="seat_12" class="free"><dt>038B</dt><dd>二层内环区</dd></li>"""
+            val calls = mutableListOf<String>()
+            val api = LibraryFunctionsRepository({ owner, path ->
+                assertEquals(account.id, owner.id)
+                val endpoint = path.substringBefore('?')
+                calls += endpoint
+                when (endpoint) {
+                    "/self" -> """<input id="sysUsername" value="${account.username}">
+                        <script>var userInfo = '{"currentReservationStatus":"RESERVE"}';</script>
+                        <div id="options_onDate"><a value="$date">明天</a></div>"""
+                    "/freeBook/ajaxSearch" -> org.json.JSONObject().put("seatStr", seat).toString()
+                    "/freeBook/ajaxGetTime" -> """<a time="600">10:00</a>"""
+                    "/freeBook/fav" -> """<ul id="favSeatList">$seat</ul>"""
+                    "/user/violations" -> """<div class="myReserveList"><dl><dt>明天</dt><dd>已违约</dd></dl></div>"""
+                    "/history" -> """<div class="myReserveList"><dl><dt>$date</dt><dd>位置：二层内环区 038B号座位</dd>
+                        <dd><span class="normal">待签到</span><a href="/seat/reservation/cancel?id=19">取消</a></dd></dl></div>"""
+                    else -> error("Unexpected endpoint $endpoint")
+                }
+            }, { _, _, _ -> error("No submissions in read-only sections") })
+            val app = InstrumentationRegistry.getInstrumentation().targetContext.applicationContext as Application
+            val scope = ViewModelStore()
+            val vm = LibraryFeatureViewModel(app, null, store, api).also { scope.put("shared", it) }
+            try {
+                vm.bindAccount(account.id, true)
+                vm.loadSearch()
+                vm.searchSeats()
+                assertEquals("Search error: ${vm.search.value.error}, calls: $calls", 1, vm.search.value.seats.size)
+                val result = vm.search.value.seats.single()
+                assertEquals("038B", result.name)
+                vm.toggleFavorite(result)
+                assertEquals(setOf("12"), vm.favoriteSeatIds.value)
+                vm.selectHubSection(HubSection.FAVORITES)
+                val saved = vm.hub.value.favorites.single()
+                assertTrue(saved.local)
+                vm.prepareFavoriteBooking(saved)
+                assertTrue(vm.selectFavoriteDate(saved, date))
+                vm.rememberVpnSelection(NativeMapState())
+                assertEquals("12", vm.vpnDraft?.seatId)
+                assertNull(vm.vpnDraft?.roomId)
+                vm.dismissReservation()
+                vm.selectHubSection(HubSection.FREQUENT)
+                assertFalse(vm.hub.value.favorites.single().local)
+                vm.selectHubSection(HubSection.VIOLATIONS)
+                assertTrue(vm.hub.value.records.single().details.contains("已违约"))
+                vm.selectHubSection(HubSection.RESERVATIONS)
+                assertEquals("RESERVE", vm.hub.value.currentStatus)
+                assertTrue(vm.hub.value.actions.isEmpty())
+                assertFalse(vm.hub.value.records.single().canCancel)
+                assertTrue(calls.containsAll(listOf("/freeBook/ajaxSearch", "/user/violations", "/freeBook/fav", "/history")))
+                store.route = AccessRoute.CAMPUS
+                vm.bindAccount(original.id, true)
+                assertEquals(setOf("12"), vm.favoriteSeatIds.value)
+                assertNull(vm.vpnDraft)
+                vm.selectHubSection(HubSection.FAVORITES)
+                vm.removeFavorite(vm.hub.value.favorites.single())
+                assertTrue(vm.favoriteSeatIds.value.isEmpty())
+            } finally {
+                scope.clear()
+                SeatFavoritesStore(app).clear(account.id)
+            }
         }
     }
 
