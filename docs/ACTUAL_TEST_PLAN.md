@@ -2,7 +2,7 @@
 
 This plan covers the native client against the real campus service. A completed row needs the observed server result and native screen behavior; a synthetic test or a visible button does not establish that a live operation succeeded. Record outcomes, device/build and remaining server restrictions in `VALIDATION.md`.
 
-For off-campus access use the dedicated [WebVPN acceptance record](WEBVPN.md). Its live checks stop before submission. A user must review and confirm a real booking themselves.
+For off-campus access use the [WebVPN acceptance record](WEBVPN.md). Check that the same home, seat selector and personal library sections remain available. An existing account should only need its missing password. Verify that dismissing this prompt preserves the active session and section. Run automated checks in the dedicated `-PisolatedDebug=qa` package. Live checks stop before submission. The user reviews and confirms a real booking themselves.
 
 Use one connected Android device through adb and one active test run. Keep authenticated captures, UI hierarchies and screenshots in ignored `.private/` paths. Passwords, cookies, CSRF tokens, CAPTCHA proof tokens and password recovery data must not appear in console output, instrumentation arguments or committed files. Private screenshots can contain account labels; never capture revealed passwords.
 

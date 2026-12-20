@@ -1,12 +1,12 @@
 # Native library functions
 
-The app uses Kotlin and Jetpack Compose. The campus flow is native. The optional [WebVPN flow](WEBVPN.md) opens a short-lived Android WebView for school authentication, then verifies the library identity with the native HTTP client. Both routes render maps, time selection, confirmation and history in Compose. The data layer extracts values from the school's HTML fragments.
+The app uses Kotlin and Jetpack Compose. Both connections use the same home, seat selection, library, account and settings screens. The optional [WebVPN flow](WEBVPN.md) uses the student number as the SSO username. A short-lived Android WebView handles school authentication, then the native HTTP client verifies the identity on the map. The data layer extracts values from the school's HTML fragments.
 
-The following table covers campus access. WebVPN currently supports the map, time selection, a single user-confirmed booking and read-only reservation history.
+The table lists the campus interfaces. WebVPN shares the current map, native search, room and time filters, local favorites, frequent seats, reservations and violation history. Both routes support one user-confirmed reservation. Cancellation and seat management still require the campus connection. Check-in also requires the library Wi-Fi. Live WebVPN verification stops before booking submission.
 
 | Task | Native interaction | School data source |
 | --- | --- | --- |
-| Read each region's current seats | Homepage discovers today's buildings/floors/rooms and reads layouts sequentially; status counts, timestamps, two-minute cache, partial/error/verification states | `/map`, `/mapBook/ajaxGetFloor`, `/mapBook/ajaxGetRooms`, `/mapBook/getSeatsByRoom` |
+| Read each region's current seats | Home discovers today's rooms and reads layouts sequentially. When public totals are absent, it aggregates only complete, current, fully classified regions. | `/map`, `/mapBook/mapSummary`, `/mapBook/getSeatsByRoom`, legacy campus selectors `/mapBook/ajaxGetFloor` and `/mapBook/ajaxGetRooms` |
 | Select date and filters | Native chips, selection dialogs and search field | `/self`, `/freeBook/ajaxGetRooms` |
 | Find a seat | Colored status cards, immediate loaded-page availability filter, pagination | `/freeBook/ajaxSearch` |
 | Find seat number | Match real labels in selected room catalogs | `/mapBook/getSeatsByRoom` |
