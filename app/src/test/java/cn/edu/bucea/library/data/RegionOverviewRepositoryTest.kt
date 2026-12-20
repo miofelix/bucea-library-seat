@@ -99,6 +99,22 @@ class RegionOverviewRepositoryTest {
         assertTrue(layout.cells.single { it.seat?.id == "current-use" }.seat!!.available)
     }
 
+    @Test fun disabledSeatsWithTooltipsRetainTheirStatusAndCannotBecomeFree() {
+        val layout = NativeMapRepository.parseLayout("""
+            <ul>
+              <li id="seat_1"><a class="noUsre" title="请咨询服务台">001</a></li>
+              <li id="seat_2"><a class="noUsre" title="正在使用">002</a></li>
+              <li id="seat_3"><a class="unrecognized" title="请咨询服务台">003</a></li>
+            </ul>
+        """.trimIndent(), "room", "区域")
+        val counts = requireNotNull(RegionOverviewRepository.counts(layout))
+        assertEquals(1, counts.unavailable)
+        assertEquals(1, counts.inUse)
+        assertEquals(1, counts.unknown)
+        assertEquals(0, counts.free)
+        assertTrue(layout.cells.none { it.seat?.available == true })
+    }
+
     @Test fun unreadableAndEmptyLayoutsStayErrorsAndSuccessfulRegionsRemainVisible() = runTest {
         val calls = mutableListOf<HttpUrl>()
         val state = repository(calls) { url ->

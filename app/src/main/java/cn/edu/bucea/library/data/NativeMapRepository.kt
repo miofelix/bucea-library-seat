@@ -1,6 +1,8 @@
 package cn.edu.bucea.library.data
 
 import cn.edu.bucea.library.data.models.*
+import cn.edu.bucea.library.ui.SeatPresentationPolicy
+import cn.edu.bucea.library.ui.SeatVisualState
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.json.JSONObject
 import org.json.JSONArray
@@ -191,7 +193,11 @@ class NativeMapRepository(private val request: suspend (SavedAccount, String) ->
             fun hasStatus(vararg names: String) = classTokens.any { token ->
                 names.any { token == it || token.startsWith("${it}_") }
             }
-            val title = anchor?.attr("title").orEmpty()
+            // Some disabled seats have an explanatory tooltip rather than a state label.
+            // Keep any explicit current state, which is independent of booking permission.
+            val title = anchor?.attr("title").orEmpty().takeUnless {
+                hasStatus("nousre") && SeatPresentationPolicy.visualState(it, available = true) == SeatVisualState.UNKNOWN
+            }.orEmpty()
             val local = anchor?.attr("local").equals("true", ignoreCase = true)
             val available = hasStatus("idle") && !local
             val seat = if (seatElement != null && anchor != null && anchor.text().isNotBlank()) LibrarySeat(

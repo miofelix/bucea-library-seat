@@ -85,7 +85,9 @@ class MainViewModel internal constructor(application: Application, private val s
         val account = store.accounts().find { it.id == store.activeAccountId }
         if (account != null) {
             explicitlySignedOut = store.isSignedOut(account.id)
-            if (!explicitlySignedOut && (store.autoLogin || state.value.authenticated)) loginAccounts(account)
+            if (account.password.isBlank()) mutableState.update { it.copy(authenticated = false,
+                status = "请补填图书馆密码", overview = overview.copy(displayName = null)) }
+            else if (!explicitlySignedOut && (store.autoLogin || state.value.authenticated)) loginAccounts(account)
             else if (explicitlySignedOut) mutableState.update {
                 it.copy(authenticated = false, status = "已退出登录", overview = overview.copy(displayName = null))
             }
@@ -109,8 +111,12 @@ class MainViewModel internal constructor(application: Application, private val s
             connectVpn(explicit = true)
             return@run
         }
+        if (state.value.needsCredentials(AccessRoute.CAMPUS)) {
+            mutableState.update { it.copy(loginPrompt = AccessRoute.CAMPUS) }
+            return@run
+        }
         val account = store.accounts().find { it.id == store.activeAccountId }
-            ?: throw IllegalArgumentException("请先添加图书馆账号")
+            ?: throw IllegalArgumentException("请先选择图书馆账号")
         checkCampusAccess()
         explicitlySignedOut = false
         store.setSignedOut(account.id, false)
@@ -118,17 +124,26 @@ class MainViewModel internal constructor(application: Application, private val s
     }
 
     fun setRoute(route: AccessRoute) {
-        if (state.value.route == route || !state.value.canChooseRoute || pendingVpn.value != null) return
+        val current = state.value
+        if (current.route == route || !current.canChooseRoute || pendingVpn.value != null) return
+        // Keep a working session and its destination intact if the user dismisses the password sheet.
+        if (current.authenticated && current.needsCredentials(route)) {
+            mutableState.update { it.copy(loginPrompt = route) }
+            return
+        }
+        switchRoute(route)
+        if (route == AccessRoute.WEB_VPN) run { connectVpn(explicit = false, promptForBinding = true) }
+        else refresh()
+    }
+
+    private fun switchRoute(route: AccessRoute) {
         operation?.cancel()
         store.activeAccountId?.let(repository::releaseSession)
         WebVpnSessions.release()
         store.route = route
         mutableState.update { it.copy(route = route, authenticated = false, overview = null, overviewStale = true,
-            campusAccess = CampusAccess.UNKNOWN, vpnBindingRequested = false, vpnExpired = false,
-            status = if (it.viaVpn) "正在切换到校园网直连…" else "正在切换到 WebVPN…") }
-        if (route == AccessRoute.WEB_VPN) {
-            run { connectVpn(explicit = false, promptForBinding = true) }
-        } else refresh()
+            campusAccess = CampusAccess.UNKNOWN, loginPrompt = null, vpnExpired = false, busy = false,
+            status = "正在切换连接…") }
     }
 
     private suspend fun connectVpn(explicit: Boolean, promptForBinding: Boolean = false) {
@@ -141,7 +156,7 @@ class MainViewModel internal constructor(application: Application, private val s
         val initial = vpnLoginStep(account, signedOut, explicit, store.autoLogin, triedRestore = false)
         if (initial == VpnLoginStep.BIND) {
             mutableState.update { it.copy(status = "请使用学校统一认证密码登录", authenticated = false,
-                vpnBindingRequested = explicit || promptForBinding) }
+                loginPrompt = AccessRoute.WEB_VPN.takeIf { explicit || promptForBinding }) }
             return
         }
         if (initial == VpnLoginStep.SIGNED_OUT) {
@@ -160,7 +175,16 @@ class MainViewModel internal constructor(application: Application, private val s
         }
     }
 
-    fun dismissVpnBinding() = mutableState.update { it.copy(vpnBindingRequested = false) }
+    fun dismissLogin() = mutableState.update { it.copy(loginPrompt = null) }
+
+    fun submitLogin(username: String, password: String, label: String, rememberPassword: Boolean) {
+        val current = state.value
+        val destination = current.loginPrompt ?: return
+        if (current.busy || pendingVpn.value != null || current.activeAccount?.username?.let { it != username } == true) return
+        if (destination != current.route) switchRoute(destination) else dismissLogin()
+        if (destination == AccessRoute.WEB_VPN) loginVpn(username, password, label, rememberPassword)
+        else saveAccount(username, password, label)
+    }
 
     fun loginVpn(username: String, password: String, label: String, rememberPassword: Boolean) {
         if (!state.value.viaVpn || state.value.busy) return
@@ -175,7 +199,7 @@ class MainViewModel internal constructor(application: Application, private val s
     private fun beginVpnSignIn(account: SavedAccount, newBinding: Boolean, rememberPassword: Boolean = true) {
         WebVpnSessions.release()
         mutableState.update { it.copy(authenticated = false, overview = null, status = "请完成学校统一认证",
-            vpnBindingRequested = false, vpnExpired = false) }
+            loginPrompt = null, vpnExpired = false) }
         pendingVpn.value = WebVpnSignIn(account, newBinding, rememberPassword)
     }
 
@@ -219,7 +243,7 @@ class MainViewModel internal constructor(application: Application, private val s
 
     private fun acceptVpn(overview: LibraryOverview) {
         mutableState.update { it.copy(authenticated = true, status = "已通过 WebVPN 登录图书馆", overview = overview,
-            overviewStale = false, vpnBindingRequested = false, vpnExpired = false, campusAccess = CampusAccess.UNKNOWN) }
+            overviewStale = false, loginPrompt = null, vpnExpired = false, campusAccess = CampusAccess.UNKNOWN) }
     }
 
     fun credentialsChanged() {

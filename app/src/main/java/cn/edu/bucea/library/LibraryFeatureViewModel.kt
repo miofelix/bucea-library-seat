@@ -457,7 +457,7 @@ class LibraryFeatureViewModel internal constructor(
                     if (review.alreadyListed(history.items)) {
                         feedbackEvents.trySend("我的预约已有匹配记录，本次未重复提交")
                         searchState.update { it.copy(selectedSeat = null, status = null) }
-                        openReview.value = true
+                        requestReview()
                         return@launch
                     }
                 }
@@ -516,7 +516,16 @@ class LibraryFeatureViewModel internal constructor(
     private fun showReview(review: WebVpnReview) {
         vpnDraft = null
         searchState.update { it.copy(selectedSeat = null, error = null, status = null, reservationOutcomeUncertain = true) }
-        hubState.value = LibraryHubState(reviewMessage = review.message())
+        requestReview(review.message())
+    }
+
+    private fun requestReview(message: String? = null) {
+        // Confirmation may have started inside the favorites section of the same tab.
+        hubJob?.cancel()
+        dismissRecord()
+        historyItems.clear()
+        historyOffset = null
+        hubState.value = LibraryHubState(reviewMessage = message)
         openReview.value = true
     }
 
@@ -537,7 +546,12 @@ class LibraryFeatureViewModel internal constructor(
         refreshHub(null)
     }
 
-    private fun refreshHub(retainedError: String?, retainedWifiGuidance: String? = null) {
+    fun refreshHome(force: Boolean = false) {
+        if (!authenticated || actionJob?.isActive == true || hubState.value.loading) return
+        if (force || hubState.value.currentStatus.isBlank()) refreshHub(null, forHome = true)
+    }
+
+    private fun refreshHub(retainedError: String?, retainedWifiGuidance: String? = null, forHome: Boolean = false) {
         hubJob?.cancel()
         detailsJob?.cancel()
         locationJob?.cancel()
@@ -596,7 +610,7 @@ class LibraryFeatureViewModel internal constructor(
                         historyOffset = result.nextOffset
                     }
                 }
-                if (viaVpn && section != HubSection.RESERVATIONS) return@launch
+                if (viaVpn && section != HubSection.RESERVATIONS && !forHome) return@launch
                 val user = functions.userState(current)
                 val currentReservation = CurrentReservationDetails.readReservation(user, currentHistory,
                     readHistory = { functions.history(current).items },

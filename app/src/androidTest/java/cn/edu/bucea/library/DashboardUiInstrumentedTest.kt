@@ -34,6 +34,23 @@ class DashboardUiInstrumentedTest {
     private val appPackage get() = instrumentation.targetContext.packageName
     private val account = AccountSummary("fixture-dashboard", "209999999001", "演示同学")
 
+    @Test fun authenticatedHomeHasTheSameContentAndControlsOnBothConnections() {
+        val state = mutableStateOf(fixtureState())
+        val hub = LibraryHubState(currentStatus = "RESERVED", currentDetails = listOf("座位：A042", "位置：合成测试区域"))
+        withDashboard(state, hub = hub) {
+            fun content() = nodes().map { it.text?.toString() to it.contentDescription?.toString() }
+            val campus = content()
+            update(state) { it.copy(route = cn.edu.bucea.library.data.AccessRoute.WEB_VPN, campusAccess = CampusAccess.UNKNOWN) }
+            waitFor("Switching connections must keep the dashboard in place") { hasText("当前馆内概况") }
+            assertEquals(campus, content())
+            assertRemovedHomeActions()
+            requireMetric("空闲座位", "286")
+            assertTrue(hasText("各区域座位"))
+            assertFalse(hasText("WebVPN"))
+            assertFalse(hasText("校园网直连"))
+        }
+    }
+
     @Test fun overviewIsVisibleWithoutOpeningASheetAndPreservesUnknownVersusZeroCounts() {
         val state = mutableStateOf(fixtureState())
         withDashboard(state) {
@@ -79,9 +96,6 @@ class DashboardUiInstrumentedTest {
             click(findWithScroll("A real current-reservation presentation must offer details") { findText("查看我的预约") })
             waitFor("Current reservation must open the reservation section") { callbacks.reservations.get() == 1 }
             assertRemovedHomeActions()
-            assertEquals("Removed home seat actions must not call seat search", 0, callbacks.search.get())
-            assertEquals("Removed map shortcut must not call map navigation", 0, callbacks.map.get())
-            assertEquals("Removed favorites shortcut must not call favorites navigation", 0, callbacks.favorites.get())
             assertEquals("Navigation must not initiate login", 0, callbacks.login.get())
             assertEquals("Navigation must not initiate account edits", 0, callbacks.accounts.get())
         }
@@ -140,7 +154,6 @@ class DashboardUiInstrumentedTest {
             assertFalse("Busy state must disable account management", enabled(findWithScroll("Busy account action must remain discoverable", backwards = true) { findDescription("管理账号") }))
             assertFalse("Busy state must disable current reservation details", enabled(findWithScroll("Busy current reservation details must remain discoverable") { findText("查看我的预约") }))
             assertRemovedHomeActions()
-            assertEquals("Busy and offline controls must not begin seat search", 0, callbacks.search.get())
             assertEquals("Busy controls must not refresh", 0, callbacks.refresh.get())
         }
     }
@@ -179,12 +192,9 @@ class DashboardUiInstrumentedTest {
 
     private class Callbacks {
         val refresh = AtomicInteger()
-        val search = AtomicInteger()
         val login = AtomicInteger()
         val accounts = AtomicInteger()
         val reservations = AtomicInteger()
-        val map = AtomicInteger()
-        val favorites = AtomicInteger()
     }
 
     private fun withDashboard(state: MutableState<LibraryUiState>, callbacks: Callbacks = Callbacks(),
@@ -200,11 +210,8 @@ class DashboardUiInstrumentedTest {
                         Dashboard(state.value, hub, Modifier,
                             onLogin = { callbacks.login.incrementAndGet() },
                             onRefresh = { callbacks.refresh.incrementAndGet() },
-                            onOpenLibrary = { callbacks.search.incrementAndGet() },
                             onReservations = { callbacks.reservations.incrementAndGet() },
-                            onAccounts = { callbacks.accounts.incrementAndGet() },
-                            onOpenMap = { callbacks.map.incrementAndGet() },
-                            onFavorites = { callbacks.favorites.incrementAndGet() })
+                            onAccounts = { callbacks.accounts.incrementAndGet() })
                     }
                 }
             }

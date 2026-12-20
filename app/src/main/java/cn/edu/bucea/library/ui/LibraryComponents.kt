@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -60,9 +61,11 @@ internal fun LibrarySegmentedTabs(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    columns: Int = labels.size,
 ) {
     Surface(modifier.fillMaxWidth(), color = Color(0xFFEFEFF0), shape = RoundedCornerShape(14.dp)) {
-        Row(Modifier.fillMaxWidth().padding(2.dp).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        FlowRow(Modifier.fillMaxWidth().padding(2.dp).selectableGroup(), maxItemsInEachRow = columns,
+            horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             labels.forEachIndexed { index, label ->
                 val selected = index == selectedIndex
                 Surface(
@@ -93,16 +96,21 @@ internal fun LibraryPageHeader(
     eyebrow: String? = "BUCEA / LIBRARY",
     refreshDescription: String = "刷新",
     refreshEnabled: Boolean = true,
+    action: (@Composable () -> Unit)? = null,
 ) {
-    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (onBack != null) LibraryIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "返回", onBack)
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (eyebrow != null && onBack == null) Text(eyebrow, color = Accent, fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 1.2.sp)
-            Text(title, style = MaterialTheme.typography.headlineMedium, color = Ink, modifier = Modifier.semantics { heading() })
-            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Muted)
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (onBack != null) LibraryIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "返回", onBack)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (eyebrow != null && onBack == null) Text(eyebrow, color = Accent, fontSize = 10.sp, lineHeight = 14.sp, letterSpacing = 1.2.sp)
+                Text(title, style = MaterialTheme.typography.headlineMedium, color = Ink, modifier = Modifier.semantics { heading() })
+                if (action == null && subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Muted)
+            }
+            action?.invoke()
+            if (onRefresh != null) LibraryIconButton(Icons.Outlined.Refresh, refreshDescription, onRefresh, enabled = refreshEnabled)
         }
-        if (onRefresh != null) LibraryIconButton(Icons.Outlined.Refresh, refreshDescription, onRefresh, enabled = refreshEnabled)
+        if (action != null && subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Muted)
     }
 }
 

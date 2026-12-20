@@ -31,9 +31,20 @@ data class LibraryUiState(
     val overviewStale: Boolean = true,
     val campusAccess: CampusAccess = CampusAccess.UNKNOWN,
     val route: AccessRoute = AccessRoute.CAMPUS,
-    val vpnBindingRequested: Boolean = false,
+    val loginPrompt: AccessRoute? = null,
     val vpnExpired: Boolean = false,
 ) {
     val viaVpn get() = route == AccessRoute.WEB_VPN
-    val canChooseRoute get() = !busy || (!viaVpn && !authenticated && campusAccess == CampusAccess.CHECKING)
+    val activeAccount get() = accounts.firstOrNull { it.id == activeAccountId }
+    val canChooseRoute get() = loginPrompt == null &&
+        (!busy || (!viaVpn && !authenticated && campusAccess == CampusAccess.CHECKING))
+    val connected get() = if (viaVpn) authenticated else campusAccess == CampusAccess.REACHABLE
+
+    internal fun needsCredentials(destination: AccessRoute): Boolean {
+        val current = activeAccount ?: return accounts.isEmpty()
+        return when (destination) {
+            AccessRoute.CAMPUS -> !current.hasLibraryPassword
+            AccessRoute.WEB_VPN -> !current.hasWebVpn
+        }
+    }
 }

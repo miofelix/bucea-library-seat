@@ -29,7 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import cn.edu.bucea.library.data.AccessRoute
-import cn.edu.bucea.library.ui.AccessRouteSelector
+import cn.edu.bucea.library.ui.AccessRouteMenu
 import cn.edu.bucea.library.ui.AccountsScreen
 import cn.edu.bucea.library.ui.FeatureLoginPrompt
 import cn.edu.bucea.library.ui.HubRecord
@@ -69,13 +69,14 @@ class WhitespaceUiInstrumentedTest {
             FeatureLoginPrompt(state.value, Modifier, { login.incrementAndGet() }, {},
                 { route -> state.value = state.value.copy(route = route) }, {})
         }) {
-            click(requireNode("A campus failure must leave WebVPN available") { findText("WebVPN") })
-            click(requireNode("First-time login must work outside the campus") { findText("登录") })
+            click(requireNode("A campus failure must leave WebVPN available") { findText("使用 WebVPN") })
+            waitFor("A route change must remove the old network warning") { !hasText("暂时无法访问图书馆") }
+            click(requireNode("First-time login must work outside the campus") { findText("登录图书馆") })
             assertEquals(1, login.get())
-            assertFalse(hasText("登录图书馆"))
+            assertFalse(hasText("连接校园 Wi-Fi"))
             instrumentation.runOnMainSync { state.value = state.value.copy(busy = true) }
             waitFor("A busy login must disable route changes") {
-                findText("校园网直连")?.let { !effectivelyEnabled(it) } == true
+                findDescription("切换访问方式")?.let { !effectivelyEnabled(it) } == true
             }
             assertEquals(AccessRoute.WEB_VPN, state.value.route)
         }
@@ -125,26 +126,37 @@ class WhitespaceUiInstrumentedTest {
         }
     }
 
-    @Test fun vpnLayoutAndHistoryHideCampusActionsEvenWithStaleRecordFlags() {
+    @Test fun sharedSelectionAndHubKeepBothModesAndAllSectionsButRespectReadOnlyRecords() {
         val history = mutableStateOf(false)
+        val layout = mutableStateOf(true)
         val route = AtomicReference<AccessRoute>()
         val record = HubRecord("example", "测试预约", "待签到", listOf("位置：测试区域 010"), canCancel = true)
-        withFixture("vpn-layout-history", heading = "布局选座", content = {
-            if (!history.value) SeatSelectionScreen(false, {}, {}, viaVpn = true,
-                searchContent = { error("WebVPN must not enter seat search") },
+        withFixture("shared-layout-history", heading = "布局选座", content = {
+            if (!history.value) SeatSelectionScreen(layout.value, { layout.value = it }, {},
+                searchContent = { androidx.compose.material3.Text("测试自选搜索") },
                 layoutContent = { androidx.compose.material3.Text("测试布局地图") })
             else LibraryHubScreen(LibraryHubState(records = listOf(record)), onRefresh = {}, onSection = {},
                 onLoadMore = {}, onSearch = {}, onOpenMap = {}, onFavorite = {}, onRemoveFavorite = {},
-                onAction = {}, onCancelRecord = { error("Unexpected cancellation") }, onOpenRecord = {},
-                onDismissRecord = {}, viaVpn = true,
-                routeSelector = { AccessRouteSelector(AccessRoute.WEB_VPN, true) { route.set(it) } })
+                onAction = {}, onCancelRecord = null, onOpenRecord = {}, onDismissRecord = {},
+                routeSelector = { AccessRouteMenu(AccessRoute.WEB_VPN, true, compact = true) { route.set(it) } })
         }) {
             assertTrue(hasText("测试布局地图"))
-            assertFalse(hasText("自选座位"))
+            click(requireNode("Self search must be available next to the map") { findText("自选座位") })
+            waitFor("The same selector must reach search") { hasText("测试自选搜索") }
+            click(requireNode("The map remains available") { findText("布局选座") })
+            waitFor("The same selector must return to the map") { hasText("测试布局地图") }
             instrumentation.runOnMainSync { history.value = true }
-            waitFor("The WebVPN timeline must be available") { hasText("我的预约") && hasText("预约时间线") }
+            waitFor("The common hub must display the entire section switch") {
+                listOf("我的图书馆", "我的预约", "收藏座位", "常用座位", "违约记录", "预约时间线").all(::hasText)
+            }
             assertFalse(hasText("取消预约"))
-            assertFalse(hasText("收藏座位"))
+            assertFalse(hasText("校园网直连"))
+            assertFalse(hasText("WebVPN"))
+            click(requireNode("The route menu must be in the common header") { findDescription("切换访问方式") })
+            click(requireNode("The selected connection must be available in the menu") { findText("WebVPN") })
+            waitFor("Choosing the current connection only closes the menu") { !hasText("校园网直连") }
+            assertEquals(null, route.get())
+            click(requireNode("Reopen the route menu") { findDescription("切换访问方式") })
             click(requireNode("The personal tab must allow manual return to campus") { findText("校园网直连") })
             waitFor("Campus route selection must reach the shared setter") { route.get() == AccessRoute.CAMPUS }
         }
@@ -188,6 +200,41 @@ class WhitespaceUiInstrumentedTest {
             waitFor("Back must dismiss the new-account sheet without saving") { !hasText("添加图书馆账号") }
             assertEquals(0, callbacks.saves.get())
             assertEquals(0, callbacks.renames.get())
+        }
+    }
+
+    @Test fun connectionMenuAndRefreshStaySeparateOnNarrowAndRegularHubs() {
+        for (compact in listOf(false, true)) {
+            val state = accountState().copy(route = AccessRoute.WEB_VPN)
+            withFixture("shared-top-hub-$compact", compact = compact, heading = "我的图书馆", content = {
+                LibraryHubScreen(LibraryHubState(currentStatus = "NO_RESERVATION"), onRefresh = {}, onSection = {},
+                    onLoadMore = {}, onSearch = {}, onOpenMap = {}, onFavorite = {}, onRemoveFavorite = {},
+                    onAction = {}, onCancelRecord = null, onOpenRecord = {}, onDismissRecord = {},
+                    routeSelector = { AccessRouteMenu(state.route, true, compact = true) {} })
+            }) {
+                val menu = requireNode("Switch connection") { findDescription("切换访问方式") }
+                val refresh = requireNode("Refresh account") { findDescription("刷新预约与座位") }
+                assertFalse(Rect.intersects(visibleBounds(menu), visibleBounds(refresh)))
+                val rows = mutableSetOf<Int>()
+                for (name in listOf("我的预约", "收藏座位", "常用座位", "违约记录")) {
+                    val tab = requireNode("Section $name must be readable") { findText(name) }
+                    assertTrue(effectivelyEnabled(tab))
+                    rows += visibleBounds(tab).top
+                }
+                assertEquals("Avoid wrapping one character of each label", if (compact) 2 else 1, rows.size)
+                click(menu)
+                waitFor("Both connection choices remain visible") { hasText("校园网直连") && hasText("WebVPN") }
+            }
+            withFixture("shared-top-login-$compact", compact = compact, heading = "欢迎来到图书馆", content = {
+                FeatureLoginPrompt(state.copy(authenticated = false, status = "请使用学校统一认证密码登录"),
+                    Modifier, {}, {}, {}, {})
+            }) {
+                val menu = requireNode("Signed-out menu") { findDescription("切换访问方式") }
+                val login = requireNode("One login button") { findText("登录图书馆") }
+                assertFalse(Rect.intersects(visibleBounds(menu), visibleBounds(login)))
+                click(menu)
+                waitFor("Signed-out menu can switch back to campus") { hasText("校园网直连") }
+            }
         }
     }
 
@@ -398,6 +445,18 @@ class WhitespaceUiInstrumentedTest {
             instrumentation.waitForIdleSync()
             waitFor("The synthetic screen must be in the foreground") {
                 if (heading != null) hasText(heading) else hasText("账号管理") || hasText("设置")
+            }
+            if (caseName.startsWith("shared-top-") && InstrumentationRegistry.getArguments().getString("captureSharedUi") == "true") {
+                // Render just this synthetic activity. Never include system overlays or an authentication window.
+                instrumentation.runOnMainSync {
+                    val root = activity.window.decorView
+                    val bitmap = Bitmap.createBitmap(root.width / 2, root.height / 2, Bitmap.Config.ARGB_8888)
+                    root.draw(android.graphics.Canvas(bitmap).apply { scale(.5f, .5f) })
+                    File(activity.filesDir, "$caseName.png").outputStream().use {
+                        assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+                    }
+                    bitmap.recycle()
+                }
             }
             assertions()
         } catch (failure: Throwable) {

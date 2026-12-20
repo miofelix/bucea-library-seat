@@ -21,6 +21,7 @@ import cn.edu.bucea.library.data.*
 import cn.edu.bucea.library.data.models.ReservationSelection
 import cn.edu.bucea.library.data.models.SeatQuery
 import cn.edu.bucea.library.ocr.DdddOcr
+import cn.edu.bucea.library.ui.HubSection
 import cn.edu.bucea.library.ui.LibraryTheme
 import cn.edu.bucea.library.ui.NativeReservationDialog
 import cn.edu.bucea.library.ui.NativeSeat
@@ -54,7 +55,7 @@ class LiveWebVpnReadOnlyTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
 
-    private fun unusedSandbox() = context.packageName in setOf("cn.edu.bucea.library.sandbox", "cn.edu.bucea.library.sandbox.qa") &&
+    private fun unusedSandbox() = context.packageName == "cn.edu.bucea.library.sandbox.instrumented" &&
         AccountStore(context).accounts().isEmpty() && AccountStore(context).activeAccountId == null
 
     private fun requireOptIn(name: String) {
@@ -96,7 +97,7 @@ class LiveWebVpnReadOnlyTest {
                 val repo = LibraryRepository(vault, ocr)
                 assertNotNull("Map identity was not confirmed", repo.verifyVpn(account, cookies, newBinding = true))
                 WebVpnSessions.release()
-                assertNotNull("Native session did not restore", repo.restore(account))
+                val overview = requireNotNull(repo.restore(account)) { "Native session did not restore" }
                 val map = NativeMapRepository(repo)
                 val options = map.options(account)
                 val date = options.dates.last().value
@@ -119,11 +120,26 @@ class LiveWebVpnReadOnlyTest {
                 assertEquals("/self", LibraryHtml.schoolPath(form.fields["SYNCHRONIZER_URI"].orEmpty()))
                 functions.history(account)
                 checkSharedReads(functions, account)
+                checkRegionMetrics(repo, account, overview)
                 // There is intentionally no call to reserve, cancel, check in or any seat action.
             }
         } finally {
             WebVpnSessions.release()
             context.deleteSharedPreferences(filename)
+        }
+    }
+
+    private suspend fun checkRegionMetrics(repo: LibraryRepository, account: SavedAccount, overview: LibraryOverview) {
+        val areas = RegionOverviewRepository(repo).load(account)
+        if (!areas.discoveryComplete || areas.error != null) return
+        val counts = areas.regions.map { requireNotNull(it.counts) }
+        val stats = LibraryUiState(authenticated = true, overview = overview).homeOverview(areas, areas.date)
+        val reported = listOf(overview.available, overview.inUse, overview.awaitingSignIn)
+        if (reported.all { it == null } && counts.all { it.unknown == 0 }) {
+            assertTrue("Complete regions did not produce overview totals", stats.fromRegions)
+            assertEquals(counts.sumOf { it.free }, stats.free)
+            assertEquals(counts.sumOf { it.inUse }, stats.inUse)
+            assertEquals(counts.sumOf { it.reserved }, stats.reserved)
         }
     }
 
@@ -169,15 +185,20 @@ class LiveWebVpnReadOnlyTest {
             val main = withContext(Dispatchers.Main) { ViewModelProvider(current)[MainViewModel::class.java] }
             val map = withContext(Dispatchers.Main) { ViewModelProvider(current)[NativeMapViewModel::class.java] }
             val features = withContext(Dispatchers.Main) { ViewModelProvider(current)[LibraryFeatureViewModel::class.java] }
+            val regions = withContext(Dispatchers.Main) { ViewModelProvider(current)[RegionOverviewViewModel::class.java] }
             withTimeout(25_000) { main.state.first { it.canChooseRoute } }
-            withContext(Dispatchers.Main) {
+            val signIn = withContext(Dispatchers.Main) {
                 main.setRoute(AccessRoute.WEB_VPN)
-                main.loginVpn(login.username, login.password, fixtureLabel, rememberPassword = false)
+                if (main.state.value.loginPrompt == null) main.login()
+                assertEquals(AccessRoute.WEB_VPN, main.state.value.loginPrompt)
+                main.submitLogin(login.username, login.password, fixtureLabel, rememberPassword = false)
+                requireNotNull(main.vpnSignIn.value)
             }
-            val signedIn = withTimeout(60_000) {
+            val signedIn = withTimeoutOrNull(65_000) {
                 main.state.first { it.authenticated || (!it.busy && main.vpnSignIn.value == null) }
-            }
-            assertTrue("Official authentication did not complete", signedIn.authenticated && signedIn.viaVpn)
+            } ?: main.state.value
+            assertTrue("Official login did not complete (attempted=${signIn.attempted}, librarySSO=${signIn.selectedSso}, " +
+                "interactive=${signIn.manualSso}, timeout=${"超时" in signedIn.status})", signedIn.authenticated && signedIn.viaVpn)
             val stored = store.accounts().single()
             assertTrue("Unexpected identity or saved password", stored.username == login.username &&
                 stored.vpn?.password == "" && stored.password.isEmpty())
@@ -201,13 +222,53 @@ class LiveWebVpnReadOnlyTest {
             assertTrue("Native time picker is incomplete", features.search.value.selectedEnd != null)
             // No call to confirmReservation and no interaction with any submit button.
             withContext(Dispatchers.Main) { features.dismissReservation() }
-            val mine = visible("我的")
-            var parent: AccessibilityNodeInfo? = mine
-            while (parent != null && !parent.isClickable) parent = parent.parent
-            check(parent?.packageName?.toString() == context.packageName && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            clickNavigation("自选座位")
+            val options = withTimeout(25_000) { features.search.first { !it.loading && (it.options.isNotEmpty() || it.error != null) } }
+            assertTrue("Search dates missing", options.options["onDate"].orEmpty().isNotEmpty())
+            val building = options.options.getValue("building").first { it.value != "null" }.value
+            withContext(Dispatchers.Main) { features.setFilter("building", building) }
+            val filters = withTimeout(25_000) { features.search.first { !it.roomsLoading && it.filters["building"] == building } }
+            val room = filters.options.getValue("room").first { it.value != "null" }.value
+            withContext(Dispatchers.Main) {
+                features.setFilter("room", room)
+                features.searchSeats()
+            }
+            val search = withTimeout(40_000) { features.search.first { !it.loading && it.hasSearched } }
+            assertTrue("Self search could not read a room", search.error == null && search.resultsComplete)
+            clickNavigation("我的")
+            visible("我的图书馆")
             visible("我的预约")
             val hub = withTimeout(25_000) { features.hub.first { !it.loading && (it.notice != null || it.records.isNotEmpty() || it.error != null) } }
             assertTrue("Native WebVPN history did not load safely", hub.error == null && hub.actions.isEmpty() && hub.records.none { it.canCancel })
+            assertNull(store.vpnReview(stored.id))
+            for ((tab, section) in listOf("收藏座位" to HubSection.FAVORITES, "常用座位" to HubSection.FREQUENT,
+                "违约记录" to HubSection.VIOLATIONS)) {
+                clickNavigation(tab)
+                val result = withTimeout(25_000) { features.hub.first { it.section == section && !it.loading } }
+                assertTrue("Read-only section failed: $tab", result.error == null && result.records.none { it.canCancel })
+            }
+            withContext(Dispatchers.Main) { main.setRoute(AccessRoute.CAMPUS) }
+            assertEquals(AccessRoute.CAMPUS, main.state.value.loginPrompt)
+            visible("登录图书馆")
+            withContext(Dispatchers.Main) { main.dismissLogin() }
+            assertTrue("Cancelling must preserve the active connection", main.state.value.authenticated &&
+                main.state.value.viaVpn && store.route == AccessRoute.WEB_VPN && main.state.value.activeAccountId == stored.id)
+            visible("违约记录")
+            assertEquals(HubSection.VIOLATIONS, features.hub.value.section)
+            clickNavigation("首页")
+            visible("当前馆内概况")
+            val areas = withTimeout(120_000) {
+                regions.state.first { it.date.isNotBlank() && !it.loading && (it.discoveryComplete || it.error != null) }
+            }
+            val stats = signedIn.homeOverview(areas, areas.date)
+            val todayOffered = first.options.dates.any { it.value == areas.date }
+            android.util.Log.i("ReadOnly", "home todayOffered=$todayOffered discovery=${areas.discoveryComplete} " +
+                "regions=${areas.regions.count { it.counts != null }}/${areas.totalRegions} complete=${areas.error == null} " +
+                "unknown=${areas.regions.sumOf { it.counts?.unknown ?: 0 }} totals=${stats.fromRegions}")
+            if (todayOffered) assertTrue("Expected readable regions", areas.regions.any { it.counts != null })
+            if (todayOffered && areas.error == null && areas.regions.all { it.counts?.unknown == 0 })
+                assertNotNull("Complete regions should display seat numbers", stats.free)
+            if (stats.fromRegions) visible("按今日各区域汇总，未计入仅限现场的座位。")
             assertNull(store.vpnReview(stored.id))
             finishApp()
             WebVpnSessions.release()
@@ -235,7 +296,7 @@ class LiveWebVpnReadOnlyTest {
                 activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 activity.setContent {
                     LibraryTheme(AppThemeColor.BUCEA_PURPLE) {
-                        SeatSelectionScreen(true, {}, {}, viaVpn = true, searchContent = {}, layoutContent = {
+                        SeatSelectionScreen(true, {}, {}, searchContent = {}, layoutContent = {
                             TextButton(onClick = {}) { Text("我的") }
                             if (open.value) NativeReservationDialog(SeatSearchState(),
                                 NativeSeat("123", "013", "测试区域"), {}, {}, { error("No submission") }, {}, {}, {})
@@ -250,6 +311,15 @@ class LiveWebVpnReadOnlyTest {
         } finally {
             instrumentation.runOnMainSync { activity.finish() }
         }
+    }
+
+    private suspend fun clickNavigation(label: String) {
+        require(label in setOf("首页", "自选座位", "我的", "收藏座位", "常用座位", "违约记录"))
+        instrumentation.waitForIdleSync()
+        var parent: AccessibilityNodeInfo? = visible(label)
+        while (parent != null && !parent.isClickable) parent = parent.parent
+        check(parent?.packageName?.toString() == context.packageName && parent.isEnabled &&
+            parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Cannot open $label" }
     }
 
     private suspend fun visible(label: String): AccessibilityNodeInfo {

@@ -8,7 +8,7 @@ val releaseDistributions = providers.gradleProperty("releaseDistributions").map(
 // Compress native libraries to reduce direct APK downloads. Android extracts the
 // device's ABI once at installation; models remain bundled for offline use.
 val compressNativeLibraries = providers.gradleProperty("compressNativeLibraries").map(String::toBoolean).orElse(true)
-// A user's sandbox can contain real credentials. Keep automated UI fixtures in a third package.
+// Keep automated fixtures separate from every user-facing install, including the developer sandbox.
 val isolatedProfile = providers.gradleProperty("isolatedDebug").orNull
 val deviceTests = isolatedProfile == "qa"
 val isolatedDebug = deviceTests || isolatedProfile.toBoolean()
@@ -23,6 +23,7 @@ android {
         targetSdk = 35
         versionCode = 21
         versionName = "1.0.7"
+        manifestPlaceholders["launcherCategory"] = "android.intent.category.LAUNCHER"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -31,7 +32,8 @@ android {
         debug {
             // Opt in for device checks alongside an existing install. Keep normal debug IDs unchanged.
             if (isolatedDebug) {
-                applicationIdSuffix = if (deviceTests) ".sandbox.qa" else ".sandbox"
+                applicationIdSuffix = if (deviceTests) ".sandbox.instrumented" else ".sandbox"
+                if (deviceTests) manifestPlaceholders["launcherCategory"] = "cn.edu.bucea.library.TEST_ONLY"
                 versionNameSuffix = "-sandbox"
             }
         }

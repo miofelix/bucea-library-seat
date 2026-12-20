@@ -93,7 +93,9 @@ import androidx.compose.ui.unit.sp
 import cn.edu.bucea.library.AccountSummary
 import cn.edu.bucea.library.AppThemeColor
 import cn.edu.bucea.library.CampusAccess
+import cn.edu.bucea.library.HomeOverview
 import cn.edu.bucea.library.LibraryUiState
+import cn.edu.bucea.library.homeOverview
 import cn.edu.bucea.library.data.AccessRoute
 import cn.edu.bucea.library.data.models.RegionOverviewState
 import cn.edu.bucea.library.data.models.RegionSeatOverview
@@ -113,31 +115,19 @@ internal fun FeatureLoginPrompt(state: LibraryUiState, modifier: Modifier, onLog
         .padding(horizontal = LibrarySpacing.pageHorizontal, vertical = LibrarySpacing.pageVertical),
         verticalArrangement = Arrangement.spacedBy(LibrarySpacing.sectionGap)) {
         LibraryPageHeader("欢迎来到图书馆", "为专注，找一个好位置。")
-        AccessRouteSelector(state.route, state.canChooseRoute, onRoute)
-        if (state.viaVpn) {
-            WebVpnCard(state, onLogin, onAccounts)
-            return@Column
-        }
-        CampusAccessNotice(state, onCheckCampus)
-        LibraryEmptyState("登录后使用图书馆功能", "保存图书馆账号，即可选座和查看预约。", icon = Icons.Outlined.Person)
-        Text(state.status, color = Muted, style = MaterialTheme.typography.bodySmall)
-        Button(onClick = if (state.activeAccountId == null) onAccounts else onLogin,
-            enabled = !state.busy && (state.activeAccountId == null || state.campusAccess == CampusAccess.REACHABLE),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
-            Text(if (state.accounts.isEmpty()) "添加账号" else if (state.activeAccountId == null) "选择账号" else "登录图书馆")
-        }
+        CampusAccessNotice(state, onCheckCampus, onRoute)
+        SessionCard(state, onLogin, onAccounts, onRoute)
     }
 }
 
 @Composable
 internal fun Dashboard(state: LibraryUiState, hub: LibraryHubState, modifier: Modifier,
-    onLogin: () -> Unit, onRefresh: () -> Unit, onOpenLibrary: () -> Unit,
-    onReservations: () -> Unit, onAccounts: () -> Unit, onOpenMap: () -> Unit, onFavorites: () -> Unit,
+    onLogin: () -> Unit, onRefresh: () -> Unit, onReservations: () -> Unit, onAccounts: () -> Unit,
     regions: RegionOverviewState = RegionOverviewState(), onRefreshRegions: () -> Unit = onRefresh,
     onVerifyRegions: () -> Unit = {}, onRegion: (RegionSeatOverview) -> Unit = {},
     onLocateSeat: ((cn.edu.bucea.library.data.models.ReservationMapTarget) -> Unit)? = null,
     onRoute: ((AccessRoute) -> Unit)? = null) {
-    val account = state.accounts.firstOrNull { it.id == state.activeAccountId }
+    val account = state.activeAccount
     val name = state.overview?.displayName?.takeIf(String::isNotBlank)
         ?: account?.label?.takeIf(String::isNotBlank) ?: "同学"
     val now = java.time.ZonedDateTime.now(ShanghaiZone)
@@ -157,30 +147,23 @@ internal fun Dashboard(state: LibraryUiState, hub: LibraryHubState, modifier: Mo
             }
             LibraryIconButton(Icons.Outlined.Person, "管理账号", onAccounts, enabled = !state.busy)
         }
-        if (onRoute != null && (!state.authenticated || state.viaVpn || state.campusAccess == CampusAccess.UNREACHABLE))
-            AccessRouteSelector(state.route, state.canChooseRoute, onRoute)
-        if (state.viaVpn) {
-            WebVpnCard(state, onLogin, onAccounts, onOpenMap, onReservations)
-            return@Column
-        }
-        CampusAccessNotice(state, onRefresh)
-        HomeOverviewCard(state, onRefresh)
+        CampusAccessNotice(state, onRefresh, onRoute)
+        if (!state.authenticated) SessionCard(state, onLogin, onAccounts, onRoute)
+        HomeOverviewCard(state.homeOverview(regions, now.toLocalDate().toString()), onRefresh)
         if (state.authenticated && hub.currentStatus.isNotBlank() && hub.currentStatus != "NO_RESERVATION") {
             HubCurrentReservation(hub.copy(loading = hub.loading || state.busy), onRefresh,
                 onConfirmAction = { onReservations() }, onOpenDetails = onReservations, onLocateSeat = onLocateSeat)
-        } else if (!state.authenticated && account != null) SessionCard(state, account, onLogin)
+        }
         RegionOverviewSection(regions, onRefreshRegions, onVerifyRegions, authenticated = state.authenticated,
-            enabled = !state.busy && state.campusAccess == CampusAccess.REACHABLE, onRegion = onRegion)
+            enabled = !state.busy && state.connected, onRegion = onRegion)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.Wifi, null, tint = Muted, modifier = Modifier.size(15.dp))
-            Text(when (state.campusAccess) {
-                CampusAccess.REACHABLE -> "校园网络已连接"
-                CampusAccess.UNREACHABLE -> "等待图书馆连接"
-                CampusAccess.CHECKING -> "正在检测连接"
-                CampusAccess.UNKNOWN -> "等待连接校园网络"
-            },
-                color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
+            Text(when {
+                state.connected -> "已连接图书馆"
+                state.busy -> "正在检测连接"
+                else -> "等待图书馆连接"
+            }, color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f))
         }
         val notices = state.overview?.notices.orEmpty()
         if (notices.isNotEmpty()) {
@@ -209,15 +192,15 @@ internal fun Dashboard(state: LibraryUiState, hub: LibraryHubState, modifier: Mo
 }
 
 @Composable
-private fun HomeOverviewCard(state: LibraryUiState, onRefresh: () -> Unit) {
-    val values = listOf(state.overview?.available, state.overview?.inUse, state.overview?.awaitingSignIn)
-        .map { it?.takeIf { count -> count >= 0 } }
+private fun HomeOverviewCard(state: HomeOverview, onRefresh: () -> Unit) {
+    val values = listOf(state.free, state.inUse, state.reserved)
+    val reservedLabel = if (state.fromRegions) "已预约" else "等待签到"
     val complete = values.all { it != null }
     val hasData = values.any { it != null }
     val status = when {
-        state.busy -> "正在同步"
+        state.loading -> "正在同步"
         !hasData -> "尚未同步"
-        state.overviewStale -> "上次数据"
+        state.stale -> "上次数据"
         !complete -> "部分数据待同步"
         else -> "最新同步"
     }
@@ -232,30 +215,30 @@ private fun HomeOverviewCard(state: LibraryUiState, onRefresh: () -> Unit) {
             Text("当前馆内概况", color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                 modifier = Modifier.weight(1f))
             LibraryIconButton(Icons.Outlined.Refresh, "刷新馆内概况", onRefresh,
-                enabled = !state.busy && state.campusAccess != CampusAccess.CHECKING)
+                enabled = !state.loading)
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(
-                when { state.busy -> Accent; !hasData -> Muted; state.overviewStale -> metricColors[2]; else -> Color(0xFF176B48) }))
-            Text(status, color = if (state.overviewStale && hasData) Color(0xFF8C631B) else Muted, fontSize = 11.sp, lineHeight = 16.sp)
+                when { state.loading -> Accent; !hasData -> Muted; state.stale -> metricColors[2]; else -> Color(0xFF176B48) }))
+            Text(status, color = if (state.stale && hasData) Color(0xFF8C631B) else Muted, fontSize = 11.sp, lineHeight = 16.sp)
         }
         if (stackedMetrics) {
             Column(verticalArrangement = Arrangement.spacedBy(LibrarySpacing.itemGap)) {
                 HomeOverviewMetric("空闲座位", values[0], metricColors[0], true, Modifier.fillMaxWidth(), horizontal = true)
                 HomeOverviewMetric("正在使用", values[1], metricColors[1], false, Modifier.fillMaxWidth(), horizontal = true)
-                HomeOverviewMetric("等待签到", values[2], metricColors[2], false, Modifier.fillMaxWidth(), horizontal = true)
+                HomeOverviewMetric(reservedLabel, values[2], metricColors[2], false, Modifier.fillMaxWidth(), horizontal = true)
             }
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             HomeOverviewMetric("空闲座位", values[0], metricColors[0], true, Modifier.weight(1.3f))
             HomeOverviewMetric("正在使用", values[1], metricColors[1], false, Modifier.weight(1f))
-            HomeOverviewMetric("等待签到", values[2], metricColors[2], false, Modifier.weight(1f))
+            HomeOverviewMetric(reservedLabel, values[2], metricColors[2], false, Modifier.weight(1f))
         }
         // This is a distribution of the three reported states, never a capacity or occupancy estimate.
         val reportedTotal = if (complete) values.sumOf { requireNotNull(it).toLong() } else 0L
         if (reportedTotal > 0) {
             Row(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(6.dp))
-                .semantics { contentDescription = "馆内状态分布：空闲${values[0]}席，使用${values[1]}席，等待签到${values[2]}席" }) {
+                .semantics { contentDescription = "馆内状态分布：空闲${values[0]}席，使用${values[1]}席，$reservedLabel${values[2]}席" }) {
                 values.forEachIndexed { index, value ->
                     if (requireNotNull(value) > 0) Box(Modifier.weight(value.toFloat() / reportedTotal.toFloat())
                         .fillMaxHeight().background(metricColors[index]))
@@ -263,8 +246,10 @@ private fun HomeOverviewCard(state: LibraryUiState, onRefresh: () -> Unit) {
             }
         }
         Text(when {
+            state.loading && !hasData -> "正在读取馆内座位情况。"
             !hasData -> "同步后查看馆内情况。"
-            state.overviewStale -> "上次同步的数据，刷新后查看最新情况。"
+            state.fromRegions -> "按今日各区域汇总，未计入仅限现场的座位。"
+            state.stale -> "上次同步的数据，刷新后查看最新情况。"
             !complete -> "部分馆内数据尚未同步，请刷新后查看。"
             else -> "馆内状态一眼可见，选一个适合的位置。"
         }, color = Muted, fontSize = 11.sp, lineHeight = 18.sp)
@@ -293,16 +278,30 @@ private fun HomeOverviewMetric(title: String, value: Int?, markerColor: Color, p
 }
 
 @Composable
-private fun SessionCard(state: LibraryUiState, account: AccountSummary, onLogin: () -> Unit) {
+private fun SessionCard(state: LibraryUiState, onLogin: () -> Unit, onAccounts: () -> Unit,
+    onRoute: ((AccessRoute) -> Unit)? = null) {
+    val account = state.activeAccount
+    val chooseAccount = account == null && state.accounts.isNotEmpty()
     LibraryCard {
-        Text(account.label.ifBlank { account.username }, color = Ink, style = MaterialTheme.typography.titleMedium)
-        Text(state.status, style = MaterialTheme.typography.bodySmall, color = Muted)
-        Button(onClick = onLogin, enabled = !state.busy && (state.viaVpn || state.campusAccess == CampusAccess.REACHABLE),
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(account?.let { it.label.ifBlank { it.username } } ?: "登录图书馆",
+                color = Ink, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (onRoute != null) AccessRouteMenu(state.route, state.canChooseRoute, onRoute = onRoute)
+        }
+        if (state.viaVpn || state.connected) Text(state.status, style = MaterialTheme.typography.bodySmall, color = Muted)
+        Button(onClick = if (chooseAccount) onAccounts else onLogin,
+            enabled = !state.busy && (account == null || state.viaVpn || state.connected),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp)) {
-            if (state.busy) { CircularProgressIndicator(Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
+            if (state.busy) {
+                CircularProgressIndicator(Modifier.size(16.dp), color = MaterialTheme.colorScheme.onPrimary, strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+            }
             Text(when {
+                state.busy && state.campusAccess == CampusAccess.CHECKING -> "正在检测连接…"
                 state.busy -> "正在登录…"
-                state.viaVpn -> "登录 WebVPN"
+                chooseAccount -> "选择账号"
+                account == null -> "添加账号"
                 else -> "登录图书馆"
             })
         }
@@ -327,10 +326,11 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(horizontal = LibrarySpacing.pageHorizontal, vertical = LibrarySpacing.pageVertical),
         verticalArrangement = Arrangement.spacedBy(LibrarySpacing.sectionGap)) {
-        LibraryPageHeader("账号管理", "你的登录信息，仅保存在本机。")
-        if (onRoute != null) AccessRouteSelector(state.route, state.canChooseRoute, onRoute)
-        if (!state.viaVpn) CampusAccessNotice(state, onCheckCampus)
-        else if (state.authenticated || active == null) Text(state.status, color = Muted, style = MaterialTheme.typography.bodySmall)
+        LibraryPageHeader("账号管理", "你的登录信息，仅保存在本机。", action = {
+            if (onRoute != null) AccessRouteMenu(state.route, state.canChooseRoute, onRoute = onRoute)
+        })
+        CampusAccessNotice(state, onCheckCampus, onRoute)
+        if (state.viaVpn && (state.authenticated || active == null)) Text(state.status, color = Muted, style = MaterialTheme.typography.bodySmall)
         if (active != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             Avatar(active.label.ifBlank { active.username }, 52)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -357,7 +357,7 @@ internal fun AccountsScreen(state: LibraryUiState, modifier: Modifier, onSave: (
                 HorizontalDivider(color = Line)
             }
             SettingsEntry(Icons.Outlined.Logout, "退出登录", "账号仍会保存在本机", onClick = onLogout, enabled = !state.busy)
-        } else if (active != null) SessionCard(state, active, onLogin)
+        } else if (active != null) SessionCard(state, onLogin, onAccounts = {})
         message?.let { Text(it, color = Accent, style = MaterialTheme.typography.bodySmall) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.Shield, null, tint = Muted, modifier = Modifier.size(17.dp))
@@ -660,8 +660,8 @@ internal fun CommunityGroupEntry(
 }
 
 @Composable
-private fun CampusAccessNotice(state: LibraryUiState, onCheckCampus: () -> Unit) {
-    if (state.campusAccess == CampusAccess.REACHABLE) return
+private fun CampusAccessNotice(state: LibraryUiState, onCheckCampus: () -> Unit, onRoute: ((AccessRoute) -> Unit)?) {
+    if (state.viaVpn || state.connected) return
     val context = LocalContext.current
     val unavailable = state.campusAccess == CampusAccess.UNREACHABLE
     val checking = state.campusAccess == CampusAccess.CHECKING
@@ -674,13 +674,18 @@ private fun CampusAccessNotice(state: LibraryUiState, onCheckCampus: () -> Unit)
                 Text(when { unavailable -> "暂时无法访问图书馆"; checking -> "正在检测校园网"; else -> "登录需要校园网" },
                     color = Ink, style = MaterialTheme.typography.titleSmall)
             }
-            Text(if (unavailable) "校园网络或图书馆服务可能暂时无法连通。请重新检测连接，或稍后重试。"
+            Text(if (unavailable) "请检查校园网络。校外可以使用 WebVPN 登录。"
                 else "请连接可访问图书馆的校园 Wi-Fi，再检测连接。", color = Muted, style = MaterialTheme.typography.bodySmall)
             if (checking) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(16.dp), color = Accent, strokeWidth = 2.dp)
                 Text("正在检查连接…", color = Muted, fontSize = 12.sp)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (unavailable && onRoute != null) {
+                    TextButton(onClick = { onRoute(AccessRoute.WEB_VPN) }, enabled = state.canChooseRoute) {
+                        Text("使用 WebVPN", fontSize = 12.sp)
+                    }
+                }
                 TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) }) { Text("连接校园 Wi-Fi", fontSize = 12.sp) }
                 TextButton(onClick = onCheckCampus, enabled = !state.busy && !checking) { Text("重新检测连接", fontSize = 12.sp) }
             }

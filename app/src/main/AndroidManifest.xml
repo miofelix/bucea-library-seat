@@ -26,7 +26,7 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
@@ -38,7 +38,7 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
@@ -50,7 +50,7 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
@@ -62,7 +62,7 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
@@ -74,7 +74,7 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <activity-alias
@@ -86,7 +86,7 @@
             android:targetActivity=".MainActivity">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <category android:name="${launcherCategory}" />
             </intent-filter>
         </activity-alias>
         <provider
